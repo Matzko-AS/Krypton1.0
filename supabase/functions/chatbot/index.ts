@@ -178,6 +178,8 @@ async function ejecutarTool(
   args: Record<string, unknown>,
   usuarioId: string | null,
   esPublico: boolean,
+  whatsappJid: string | null = null,
+  conversacionId: string | null = null,
 ) {
   // Defensa en profundidad: aunque el modelo "alucine" una tool interna, un público no la ejecuta
   if (esPublico && !TOOLS_PUBLICAS_PERMITIDAS.has(nombre)) {
@@ -324,6 +326,8 @@ async function ejecutarTool(
           estado: "pendiente",
           origen: "chatbot",
           validado: false,
+          whatsapp_jid: esPublico ? whatsappJid : null,
+          conversacion_id: esPublico ? conversacionId : null,
         })
         .select()
         .single();
@@ -498,11 +502,17 @@ Deno.serve(async (req: Request) => {
   let esPublico = false;
 
   try {
-    const { mensaje, rol, usuario_id, historial, modo, conversacion_id, telefono_cliente } = await req.json();
-
+        const { mensaje, rol, usuario_id, historial, modo, conversacion_id, telefono_cliente, whatsapp_jid } = await req.json();
+      
     esPublico = modo === "cliente_publico";
     const soloDigitos = String(telefono_cliente ?? "").replace(/\D/g, "");
 const telefonoValido = soloDigitos.length >= 8 && soloDigitos.length <= 15 ? soloDigitos : undefined;
+    const jidValido =
+      typeof whatsapp_jid === "string" &&
+      whatsapp_jid.length <= 255 &&
+      (whatsapp_jid.endsWith("@lid") || whatsapp_jid.endsWith("@s.whatsapp.net"))
+        ? whatsapp_jid
+        : null;
     console.log("modo recibido:", modo, "| esPublico:", esPublico);
 
     if (!mensaje || typeof mensaje !== "string" || (!esPublico && !usuario_id) || (esPublico && !conversacion_id)) {
@@ -570,12 +580,14 @@ const telefonoValido = soloDigitos.length >= 8 && soloDigitos.length <= 15 ? sol
           args = {};
         }
         toolsUsadas.push(toolCall.function.name);
-        const resultado = await ejecutarTool(toolCall.function.name, args, usuario_id ?? null, esPublico);
-        toolMessages.push({
-          role: "tool",
-          tool_call_id: toolCall.id,
-          content: JSON.stringify(resultado),
-        });
+        const resultado = await ejecutarTool(
+          toolCall.function.name,
+          args,
+          usuario_id ?? null,
+          esPublico,
+          jidValido,
+          esPublico ? conversacion_id : null,
+        );
       }
 
       conversationMessages = [...conversationMessages, choice.message, ...toolMessages];
