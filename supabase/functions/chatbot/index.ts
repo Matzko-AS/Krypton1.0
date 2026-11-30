@@ -558,6 +558,10 @@ const telefonoValido = soloDigitos.length >= 8 && soloDigitos.length <= 15 ? sol
     const toolsDisponibles = filtrarTools(esPublico);
     const toolsUsadas: string[] = [];
     let choice: any;
+    let pedidoCreadoOk = false;
+    let corregido = false;
+    const afirmaPedido = (t: string) =>
+      /pedido/i.test(t) && /(registr|cread|creamos|creado|list[oa]|qued[óo])/i.test(t);
 
     for (let round = 0; round < MAX_ROUNDS; round++) {
       const data = await llamarLLM({
@@ -569,7 +573,23 @@ const telefonoValido = soloDigitos.length >= 8 && soloDigitos.length <= 15 ? sol
       });
       choice = data.choices?.[0];
 
-      if (!choice?.message?.tool_calls?.length) break;
+      if (!choice?.message?.tool_calls?.length) {
+        const texto = String(choice?.message?.content ?? "");
+        if (esPublico && !pedidoCreadoOk && !corregido && afirmaPedido(texto)) {
+          corregido = true;
+          conversationMessages = [
+            ...conversationMessages,
+            choice.message,
+            {
+              role: "system",
+              content:
+                "Aún NO has creado el pedido: no llamaste a crear_pedido. Si ya tienes todos los datos, llama a crear_pedido ahora (usa buscar_material para obtener el material_id si falta). Si falta algún dato, pídelo. No digas que el pedido está registrado hasta que la herramienta devuelva exito.",
+            },
+          ];
+          continue;
+        }
+        break;
+      }
 
       const toolMessages = [];
       for (const toolCall of choice.message.tool_calls) {
@@ -588,12 +608,21 @@ const telefonoValido = soloDigitos.length >= 8 && soloDigitos.length <= 15 ? sol
           jidValido,
           esPublico ? conversacion_id : null,
         );
+              if (toolCall.function.name === "crear_pedido" && (resultado as any)?.exito) {
+          pedidoCreadoOk = true;
+        }
       }
 
       conversationMessages = [...conversationMessages, choice.message, ...toolMessages];
     }
 
-    const respuestaFinal = choice?.message?.content?.trim() || "No pude generar una respuesta, intenta de nuevo.";
+        let respuestaFinal = choice?.message?.content?.trim() || "No pude generar una respuesta, intenta de nuevo.";
+
+    // Última defensa: nunca confirmar un pedido que no se creó
+    if (esPublico && !pedidoCreadoOk && afirmaPedido(respuestaFinal)) {
+      respuestaFinal =
+        "Todavía no pude registrar tu pedido. ¿Me confirmas de nuevo los datos (nombre, medidas y material) para intentarlo otra vez?";
+    }
 
     await supabaseAdmin.from("chat_mensajes").insert({
       usuario_id: idUsuarioDb,
