@@ -142,8 +142,8 @@ const TOOLS = [
           cliente_nombre: { type: "string" },
           cliente_contacto: { type: "string", description: "Número de teléfono del cliente. OBLIGATORIO, no puede estar vacío." },
           cantidad: { type: "integer" },
-          material_id: { type: "string", description: "UUID exacto obtenido de buscar_material. Solo si NO es letrero." },
-          es_letrero: { type: "boolean" },
+          material_id: { type: "string", description: "UUID de buscar_material, si lo tienes. Si no, usa material_nombre." },
+          material_nombre: { type: "string", description: "Nombre del material, ej: 'PVC', 'lona'. El sistema lo busca. Solo si NO es letrero." },          es_letrero: { type: "boolean" },
           letrero_tipo: { type: "string", enum: ["luminoso", "no_luminoso", "backlight", "acrilico", "otro"] },
           letrero_alto: { type: "number" },
           letrero_largo: { type: "number" },
@@ -305,8 +305,23 @@ async function ejecutarTool(
       if (!cliente_contacto || !String(cliente_contacto).trim()) {
         return { error: "Falta cliente_contacto (número de teléfono). Es obligatorio: pídeselo al cliente antes de intentar crear el pedido de nuevo." };
       }
-      if (!es_letrero && !material_id) {
-        return { error: "Falta material_id. Usa buscar_material primero." };
+          let materialIdFinal = material_id ?? null;
+      if (!es_letrero && !materialIdFinal) {
+        if (!material_nombre) {
+          return { error: "Falta el material. Indica material_nombre (ej: 'PVC')." };
+        }
+        const t = String(material_nombre).replace(/[%,()]/g, " ").trim();
+        const { data: mats } = await supabaseAdmin
+          .from("materiales")
+          .select("id, nombre, subtipo")
+          .or(`nombre.ilike.%${t}%,tipo_material.ilike.%${t}%`)
+          .neq("estado", "agotado")
+          .limit(5);
+        if (!mats?.length) return { error: `No encontré el material "${material_nombre}".` };
+        if (mats.length > 1) {
+          return { error: `Hay varias opciones: ${mats.map((m) => m.nombre + (m.subtipo ? ` (${m.subtipo})` : "")).join(", ")}. Pregunta cuál quiere el cliente.` };
+        }
+        materialIdFinal = mats[0].id;
       }
 
       const { data: pedidoCreado, error } = await supabaseAdmin
@@ -317,7 +332,7 @@ async function ejecutarTool(
           cliente_contacto: String(cliente_contacto).trim(),
           cantidad: parseInt(String(cantidad)),
           descuento: parseInt(String(cantidad)) > 10,
-          material_id: es_letrero ? null : material_id,
+          material_id: es_letrero ? null : materialIdFinal,
           letrero_tipo: es_letrero ? letrero_tipo : null,
           letrero_alto: es_letrero ? letrero_alto : null,
           letrero_largo: es_letrero ? letrero_largo : null,
@@ -402,8 +417,7 @@ Responde siempre en español, de forma breve y directa.`;
 }
 
 const RECORDATORIO_PUBLICO =
-  `Recordatorio: eres el asistente de Krypton Publicidad. Si el último mensaje del cliente no trata de precios, materiales, letreros, lápidas, cotizaciones, pedidos o entregas, responde únicamente: "${RESPUESTA_FUERA_DE_ALCANCE}"`;
-
+  `Recordatorio: eres el asistente de Krypton Publicidad. Responde con normalidad a saludos, a los datos del pedido en curso y a preguntas sobre el estado de su pedido. Solo si el mensaje trata de un tema ajeno al negocio (definiciones, matemáticas, chistes, etc.) responde únicamente: "${RESPUESTA_FUERA_DE_ALCANCE}". Nunca escribas JSON ni razonamientos, y nunca inventes precios ni IDs: los precios salen siempre de calcular_cotizacion.`;
 // ── Utilidades ──
 type Msg = { role: string; content: string };
 
@@ -530,6 +544,14 @@ const telefonoValido = soloDigitos.length >= 8 && soloDigitos.length <= 15 ? sol
       rol: "user",
       contenido: mensaje,
     });
+        if (esPublico && /(hablar|comunicar|atienda).*(persona|humano|asesor|agente|alguien)|(persona|humano|asesor|agente) real/i.test(mensaje)) {
+      const r = "Claro, avisaré al equipo para que una persona te atienda por este mismo chat. Te escribirán en cuanto puedan.";
+      await supabaseAdmin.from("chat_mensajes").insert({
+        usuario_id: idUsuarioDb, conversacion_id: idConversacionDb,
+        rol: "assistant", contenido: r, tool_usada: null,
+      });
+      return json({ respuesta: r });
+    }
 
     // ── Filtro de alcance (solo público): el modelo principal ni se entera ──
     if (esPublico && !(await esTemaDelNegocio(mensaje, historialLimpio))) {
@@ -560,6 +582,9 @@ const telefonoValido = soloDigitos.length >= 8 && soloDigitos.length <= 15 ? sol
     let choice: any;
     let pedidoCreadoOk = false;
     let corregido = false;
+        let reintentado = false;
+    const parecefugado = (t: string) =>
+      /^\s*[\[{]/.test(t) || /^\s*(We |We'll|Need to|Let's|The user|I need)/.test(t);
     const afirmaPedido = (t: string) =>
       /pedido/i.test(t) && /(registr|cread|creamos|creado|list[oa]|qued[óo])/i.test(t);
 
@@ -584,6 +609,19 @@ const telefonoValido = soloDigitos.length >= 8 && soloDigitos.length <= 15 ? sol
               role: "system",
               content:
                 "Aún NO has creado el pedido: no llamaste a crear_pedido. Si ya tienes todos los datos, llama a crear_pedido ahora (usa buscar_material para obtener el material_id si falta). Si falta algún dato, pídelo. No digas que el pedido está registrado hasta que la herramienta devuelva exito.",
+            },
+          ];
+          continue;
+        }
+
+
+          if (esPublico && !reintentado && (!texto.trim() || parecefugado(texto))) {
+          reintentado = true;
+          conversationMessages = [
+            ...conversationMessages,
+            {
+              role: "system",
+              content: "Tu respuesta anterior no es válida. Responde al cliente en español, en texto plano, sin JSON ni razonamientos. Si ya tienes todos los datos del pedido, llama a crear_pedido con material_nombre.",
             },
           ];
           continue;
@@ -622,6 +660,10 @@ const telefonoValido = soloDigitos.length >= 8 && soloDigitos.length <= 15 ? sol
     if (esPublico && !pedidoCreadoOk && afirmaPedido(respuestaFinal)) {
       respuestaFinal =
         "Todavía no pude registrar tu pedido. ¿Me confirmas de nuevo los datos (nombre, medidas y material) para intentarlo otra vez?";
+    }
+
+    if (esPublico && parecefugado(respuestaFinal)) {
+      respuestaFinal = "Disculpa, no te entendí bien. ¿Me repites qué necesitas?";
     }
 
     await supabaseAdmin.from("chat_mensajes").insert({
