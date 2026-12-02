@@ -294,7 +294,7 @@ async function ejecutarTool(
 
     case "crear_pedido": {
       const {
-        cliente_nombre, cliente_contacto, cantidad, material_id,
+        cliente_nombre, cliente_contacto, cantidad, material_id, material_nombre,
         es_letrero, letrero_tipo, letrero_alto, letrero_largo,
         fecha_entrega, especificaciones,
       } = args as Record<string, any>;
@@ -629,7 +629,7 @@ const telefonoValido = soloDigitos.length >= 8 && soloDigitos.length <= 15 ? sol
         break;
       }
 
-      const toolMessages = [];
+           const toolMessages = [];
       for (const toolCall of choice.message.tool_calls) {
         let args: Record<string, unknown> = {};
         try {
@@ -646,9 +646,14 @@ const telefonoValido = soloDigitos.length >= 8 && soloDigitos.length <= 15 ? sol
           jidValido,
           esPublico ? conversacion_id : null,
         );
-              if (toolCall.function.name === "crear_pedido" && (resultado as any)?.exito) {
+        if (toolCall.function.name === "crear_pedido" && (resultado as any)?.exito) {
           pedidoCreadoOk = true;
         }
+        toolMessages.push({
+          role: "tool",
+          tool_call_id: toolCall.id,
+          content: JSON.stringify(resultado),
+        });
       }
 
       conversationMessages = [...conversationMessages, choice.message, ...toolMessages];
