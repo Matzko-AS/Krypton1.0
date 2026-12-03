@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import AccionesPedidoChatbot from "../comunes/AccionesPedidoChatbot";
+import ValidarPedidoChatbot from "../comunes/ValidarPedidoChatbot";
 import { supabase } from "../../../supabase/supabaseClient";
 import { useNavigate } from "react-router-dom";
 import Calculadora from "./calculadora/calculadora";
@@ -47,6 +48,7 @@ const DashboardDisenador = () => {
   const [modalVerPedido, setModalVerPedido] = useState(false);
   const [pedidoVer, setPedidoVer] = useState(null);
   const [procesando, setProcesando] = useState(false);
+  const [pedidoValidar, setPedidoValidar] = useState(null);
   const [sidebarColapsado, setSidebarColapsado] = useState(false);
 
   const [mostrarPerfil, setMostrarPerfil] = useState(false);
@@ -1061,14 +1063,18 @@ const DashboardDisenador = () => {
                               </button>
                               <AccionesPedidoChatbot pedido={pedido} />
 
-                              {!pedido.validado && (
-                                <button
-                                  className="btn-accion"
-                                  onClick={() => validarPedido(pedido)}
-                                >
-                                  ✓ Validar
-                                </button>
-                              )}
+{!pedido.validado && (
+  <button
+    className="btn-accion"
+    onClick={() =>
+      pedido.origen === "chatbot"
+        ? setPedidoValidar(pedido)
+        : validarPedido(pedido)
+    }
+  >
+    ✓ Validar
+  </button>
+)}
                             </div>
                           </td>
                         </tr>
@@ -2062,6 +2068,27 @@ const DashboardDisenador = () => {
           </div>
         </div>
       )}
+
+      {pedidoValidar && (
+  <ValidarPedidoChatbot
+    pedido={pedidoValidar}
+    materiales={materiales}
+    onCerrar={() => setPedidoValidar(null)}
+    onValidado={() => {
+      setPedidoValidar(null);
+      cargarPedidos();
+      cargarMateriales();
+      toast.success("Pedido validado y material descontado", {
+        position: "bottom-right",
+        autoClose: 5000,
+        theme: "dark",
+        transition: Zoom,
+      });
+    }}
+  />
+)}
+
+
       <ToastContainer
         position="bottom-right"
         autoClose={5000}
