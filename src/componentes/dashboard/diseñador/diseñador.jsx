@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import BotonReactivarBot from "../comunes/botonreactivar";
+import AccionesPedidoChatbot from "../comunes/AccionesPedidoChatbot";
 import { supabase } from "../../../supabase/supabaseClient";
 import { useNavigate } from "react-router-dom";
 import Calculadora from "./calculadora/calculadora";
@@ -1059,9 +1059,7 @@ const DashboardDisenador = () => {
                               >
                                 {procesando ? "..." : "Fin"}
                               </button>
-                              {pedido.whatsapp_jid && (
-                                <BotonReactivarBot jid={pedido.whatsapp_jid} />
-                              )}
+                              <AccionesPedidoChatbot pedido={pedido} />
 
                               {!pedido.validado && (
                                 <button
