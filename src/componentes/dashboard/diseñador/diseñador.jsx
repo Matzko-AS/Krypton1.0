@@ -22,7 +22,7 @@ import {
 } from "../../../utils/materiales.js";
 
 const validarTelefono = (valor) =>
-  /^[0-9+\-\s]{7,15}$/.test((valor || "").trim());
+  /^[0-9+\-\s]{9,10}$/.test((valor || "").trim());
 
 const DashboardDisenador = () => {
   const [seccion, setSeccion] = useState("inicio");
@@ -57,6 +57,7 @@ const DashboardDisenador = () => {
   const [nombreUsuario, setNombreUsuario] = useState("");
   const [notificaciones, setNotificaciones] = useState([]);
   const [mostrarNotif, setMostrarNotif] = useState(false);
+  const [envios, setEnvios] = useState({});
 
   const navigate = useNavigate();
 
@@ -92,6 +93,7 @@ const DashboardDisenador = () => {
     cargarMateriales();
     cargarDisenos();
     cargarNotificaciones();
+    cargarEnvios(); 
 
     supabase.auth.getUser().then(({ data }) => {
       setUsuario(data?.user);
@@ -126,6 +128,16 @@ const DashboardDisenador = () => {
       supabase.removeChannel(canal);
     };
   }, []);
+
+  useEffect(() => {
+    const activo = Object.values(envios).some((e) =>
+      ["pendiente", "enviando"].includes(e.estado),
+    );
+    if (!activo) return;
+    const t = setInterval(cargarEnvios, 3000);
+    return () => clearInterval(t);
+  }, [envios]);
+
   // ─── CARGA ──────────────────────────────────────────────────────────
 
   const cargarPedidos = async () => {
@@ -156,6 +168,60 @@ const DashboardDisenador = () => {
     } else {
       setDisenos(data ?? []);
     }
+  };
+
+  const cargarEnvios = async () => {
+    const { data, error } = await supabase
+      .from("envios_diseno")
+      .select("id, diseno_id, estado, error, created_at")
+      .order("created_at", { ascending: false });
+    if (error) return console.error("Error cargarEnvios:", error.message);
+    const mapa = {};
+    for (const e of data ?? []) if (!mapa[e.diseno_id]) mapa[e.diseno_id] = e;
+    setEnvios(mapa);
+  };
+
+  const enviarDiseno = async (diseno) => {
+    const pedido = pedidos.find((p) => p.id === diseno.pedido_id);
+    const tel = (pedido?.cliente_contacto || "").replace(/\D/g, "");
+    if (!pedido?.whatsapp_jid && !/^(593|0)?9\d{8}$/.test(tel)) {
+      alert(
+        "El teléfono del pedido no es un celular ecuatoriano válido (09XXXXXXXX).",
+      );
+      return;
+    }
+    if (["pendiente", "enviando"].includes(envios[diseno.id]?.estado)) return;
+
+    const { data: userData } = await supabase.auth.getUser();
+    const { error } = await supabase.from("envios_diseno").insert({
+      diseno_id: diseno.id,
+      pedido_id: diseno.pedido_id,
+      usuario_id: userData.user.id,
+    });
+    if (error) return alert("No se pudo solicitar el envío: " + error.message);
+    cargarEnvios();
+  };
+
+  const descargarDiseno = async (d) => {
+    // Descarga el archivo original, byte por byte (sin perder calidad ni metadatos)
+    const { data, error } = await supabase.storage
+      .from("disenos")
+      .download(d.hash_archivo);
+    if (error) return alert("No se pudo descargar: " + error.message);
+
+    const ext = d.hash_archivo.split(".").pop();
+    const nombre = (d.pedidos?.cliente_nombre || "diseno").replace(
+      /[^\w-]+/g,
+      "_",
+    );
+    const url = URL.createObjectURL(data);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${nombre}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   };
 
   const cambiarsesion = async () => {
@@ -581,6 +647,10 @@ const DashboardDisenador = () => {
   };
 
   const aprobarDiseno = async (diseno) => {
+    if (envios[diseno.id]?.estado !== "enviado") {
+      alert("Primero envía el diseño al cliente.");
+      return;
+    }
     // Buscar el pedido asociado para verificar si está validado
     const pedidoAsociado = pedidos.find((p) => p.id === diseno.pedido_id);
     if (pedidoAsociado && !pedidoAsociado.validado) {
@@ -610,18 +680,31 @@ const DashboardDisenador = () => {
     cargarPedidos();
     cargarMateriales();
   };
-
   const rechazarDiseno = async (diseno) => {
     const confirmar = window.confirm(
-      "¿Rechazar este diseño? El pedido volverá a en_diseño.",
+      "¿Rechazar este diseño? Se borrará el archivo por completo y tendrás que subir uno nuevo.",
     );
     if (!confirmar) return;
+
+    if (diseno.hash_archivo) {
+      const { error: errStorage } = await supabase.storage
+        .from("disenos")
+        .remove([diseno.hash_archivo]);
+      if (errStorage)
+        return alert("No se pudo borrar el archivo: " + errStorage.message);
+    }
+    const { error: errDb } = await supabase
+      .from("disenos")
+      .delete()
+      .eq("id", diseno.id);
+    if (errDb) return alert("No se pudo borrar el diseño: " + errDb.message);
+
     await supabase
       .from("pedidos")
       .update({ estado: "en_diseño" })
       .eq("id", diseno.pedido_id);
-
     cargarDisenos();
+    cargarEnvios();
     cargarPedidos();
   };
 
@@ -1150,23 +1233,92 @@ const DashboardDisenador = () => {
                             </a>
                           </td>
                           <td>
-                            <div style={{ display: "flex", gap: "8px" }}>
-                              {d.pedidos?.estado === "en_diseño" && (
-                                <>
-                                  <button
-                                    className="btn-accion"
-                                    onClick={() => aprobarDiseno(d)}
-                                  >
-                                    Aprobar
-                                  </button>
-                                  <button
-                                    className="btn-eliminar"
-                                    onClick={() => rechazarDiseno(d)}
-                                  >
-                                    Rechazar
-                                  </button>
-                                </>
-                              )}
+                            <div
+                              style={{
+                                display: "flex",
+                                gap: "8px",
+                                flexWrap: "wrap",
+                                alignItems: "center",
+                              }}
+                            >
+                              <button
+                                className="btn-accion"
+                                onClick={() => descargarDiseno(d)}
+                              >
+                                Descargar
+                              </button>
+
+                              {d.pedidos?.estado === "en_diseño" &&
+                                (() => {
+                                  const envio = envios[d.id];
+                                  const estado = envio?.estado;
+
+                                  if (estado === "enviado")
+                                    return (
+                                      <>
+                                        <span
+                                          style={{
+                                            fontSize: "12px",
+                                            color: "#22c55e",
+                                          }}
+                                        >
+                                          ✓ Enviado
+                                        </span>
+                                        <button
+                                          className="btn-accion"
+                                          onClick={() => aprobarDiseno(d)}
+                                        >
+                                          Aprobar
+                                        </button>
+                                        <button
+                                          className="btn-eliminar"
+                                          onClick={() => rechazarDiseno(d)}
+                                        >
+                                          Rechazar
+                                        </button>
+                                      </>
+                                    );
+
+                                  if (
+                                    estado === "pendiente" ||
+                                    estado === "enviando"
+                                  )
+                                    return (
+                                      <span
+                                        style={{
+                                          fontSize: "12px",
+                                          color: "#f59e0b",
+                                        }}
+                                      >
+                                        Enviando…
+                                      </span>
+                                    );
+
+                                  return (
+                                    <>
+                                      {estado === "error" && (
+                                        <span
+                                          style={{
+                                            fontSize: "12px",
+                                            color: "#ef4444",
+                                          }}
+                                          title={envio.error}
+                                        >
+                                          ⚠️ {envio.error}
+                                        </span>
+                                      )}
+                                      <button
+                                        className="btn-accion"
+                                        onClick={() => enviarDiseno(d)}
+                                      >
+                                        {estado === "error"
+                                          ? "Reintentar envío"
+                                          : "Enviar al cliente"}
+                                      </button>
+                                    </>
+                                  );
+                                })()}
+
                               {d.pedidos?.estado === "en_impresion" && (
                                 <span
                                   style={{ fontSize: "12px", color: "#8b5cf6" }}
