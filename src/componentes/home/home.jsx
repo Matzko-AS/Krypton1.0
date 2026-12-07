@@ -49,9 +49,6 @@ const Home = () => {
             <button className="home-btn" onClick={() => navigate("/login")}>
               Iniciar Sesión
             </button>
-            <button className="home-btn-outline" onClick={() => navigate("/register")}>
-              Registrarse
-            </button>
           </div>
         </div>
       </div>

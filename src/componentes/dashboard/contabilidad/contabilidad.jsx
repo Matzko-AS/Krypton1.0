@@ -351,6 +351,7 @@ const Contabilidad = ({ usuario }) => {
   const [items, setItems] = useState([nuevoItem()])
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState("")
+  const [pedidosDisp, setPedidosDisp] = useState([]) // pedidos con precio sin facturar
 
   // ── Paneles ────────────────────────────────────────────────────────
   const [mostrarPrecios, setMostrarPrecios] = useState(false)
@@ -398,8 +399,9 @@ const Contabilidad = ({ usuario }) => {
   const actualizarItem = (id, campo, valor) =>
     setItems((prev) => prev.map((it) => (it.id === id ? { ...it, [campo]: valor } : it)))
   const agregarItem = () => setItems((prev) => [...prev, nuevoItem()])
+  // Si queda una sola línea, se reinicia en vez de borrarla (permite quitar un pedido agregado)
   const quitarItem = (id) =>
-    setItems((prev) => (prev.length > 1 ? prev.filter((it) => it.id !== id) : prev))
+    setItems((prev) => (prev.length > 1 ? prev.filter((it) => it.id !== id) : [nuevoItem()]))
 
   const totalFactura = useMemo(
     () =>
@@ -409,6 +411,49 @@ const Contabilidad = ({ usuario }) => {
       ),
     [items]
   )
+
+  // ── Pedidos para facturar ──────────────────────────────────────────
+  // Pedidos con precio que todavía no se facturaron
+  const cargarPedidosDisp = async () => {
+    const { data, error } = await supabase
+      .from("pedidos")
+      .select(
+        "id, cliente_nombre, cliente_contacto, cliente_direccion, especificaciones, precio_total, estado, created_at"
+      )
+      .gt("precio_total", 0)
+      .or("facturado.is.null,facturado.eq.false")
+      .order("created_at", { ascending: false })
+      .limit(100)
+    if (!error) setPedidosDisp(data || [])
+  }
+
+  useEffect(() => {
+    if (conFactura) cargarPedidosDisp()
+  }, [conFactura])
+
+  const idsAgregados = items.map((it) => it.pedido_id).filter(Boolean)
+  const pedidosElegibles = pedidosDisp.filter((p) => !idsAgregados.includes(p.id))
+
+  const agregarPedidoAFactura = (pedidoId) => {
+    const p = pedidosDisp.find((x) => x.id === pedidoId)
+    if (!p) return
+    const linea = {
+      id: `it_${Date.now()}_${idCounter++}`,
+      pedido_id: p.id,
+      descripcion: `Pedido — ${p.cliente_nombre || "Sin nombre"}${
+        p.especificaciones ? `: ${p.especificaciones.slice(0, 50)}` : ""
+      }`,
+      cantidad: 1,
+      precio: String(p.precio_total),
+    }
+    setItems((prev) => {
+      const soloVacia = prev.length === 1 && !prev[0].descripcion.trim() && !prev[0].precio
+      return soloVacia ? [linea] : [...prev, linea]
+    })
+    if (!clienteNombre.trim()) setClienteNombre(p.cliente_nombre || "")
+    if (!clienteContacto.trim()) setClienteContacto(p.cliente_contacto || "")
+    if (!clienteDireccion.trim()) setClienteDireccion(p.cliente_direccion || "")
+  }
 
   const resetForm = () => {
     setTipo("venta")
@@ -426,12 +471,15 @@ const Contabilidad = ({ usuario }) => {
   const handleGuardar = async () => {
     setError("")
     let payload = { tipo, usuario_id: usuario?.id, fecha: hoyISO() }
+    let pedidosFacturados = []
 
     if (conFactura) {
       const validos = items.filter((it) => it.descripcion.trim() && Number(it.precio) > 0)
       if (validos.length === 0)
         return setError("Agrega al menos una línea con descripción y precio.")
       if (totalFactura <= 0) return setError("El total debe ser mayor a $0.")
+
+      pedidosFacturados = validos.map((it) => it.pedido_id).filter(Boolean)
 
       payload = {
         ...payload,
@@ -444,6 +492,7 @@ const Contabilidad = ({ usuario }) => {
           const cantidad = parseFloat(it.cantidad) || 1
           const precio = parseFloat(it.precio) || 0
           return {
+            ...(it.pedido_id ? { pedido_id: it.pedido_id } : {}),
             descripcion: it.descripcion.trim(),
             cantidad,
             precio,
@@ -467,6 +516,15 @@ const Contabilidad = ({ usuario }) => {
     setGuardando(false)
 
     if (err) return setError("Error al guardar: " + err.message)
+
+    // Marca como facturados los pedidos incluidos en la factura
+    if (pedidosFacturados.length > 0) {
+      const { error: errFac } = await supabase
+        .from("pedidos")
+        .update({ facturado: true })
+        .in("id", pedidosFacturados)
+      if (errFac) console.error("No se pudo marcar facturado:", errFac.message)
+    }
 
     resetForm()
     // El registro se guarda con fecha de hoy: si estabas viendo otro día, vuelve a hoy
@@ -948,6 +1006,27 @@ const Contabilidad = ({ usuario }) => {
                 />
               </div>
 
+              <div className="ct-field">
+                <label htmlFor="ct-ped">Agregar pedido</label>
+                <select
+                  id="ct-ped"
+                  className="ct-input"
+                  value=""
+                  onChange={(e) => e.target.value && agregarPedidoAFactura(e.target.value)}
+                >
+                  <option value="">
+                    {pedidosElegibles.length
+                      ? "Seleccionar pedido..."
+                      : "No hay pedidos por facturar"}
+                  </option>
+                  {pedidosElegibles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.cliente_nombre || "Sin nombre"} — {fmt(p.precio_total)} ({p.estado})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <div className="ct-lines">
                 <p className="ct-lines-title">Detalle</p>
                 {items.map((it) => (
@@ -983,7 +1062,7 @@ const Contabilidad = ({ usuario }) => {
                     <button
                       className="ct-del"
                       onClick={() => quitarItem(it.id)}
-                      disabled={items.length === 1}
+                      disabled={items.length === 1 && !it.pedido_id}
                       aria-label="Quitar línea"
                     >
                       ✕
