@@ -13,6 +13,7 @@ import PerfilModal from "../perfil/PerfilModal";
 import "../perfil/PerfilModal.css";
 import ChatbotWidget from "../../chatbot/ChatbotWidget";
 import BuscarOrdenar from "../comunes/BuscarOrdenar";
+import AgregarPedido from "../comunes/AgregarPedido";
 import { useFiltroLista, filtrarYOrdenar } from "../comunes/listaUtils";
 import {
   tipoMat,
@@ -378,6 +379,21 @@ const DashboardDisenador = () => {
       }
     }
 
+    if (nuevoPedido.descuento_pct > 0 && pedidoCreado) {
+      await supabase.from("historial").insert({
+        entidad: "pedido",
+        entidad_id: pedidoCreado.id,
+        accion: "descuento_aplicado",
+        usuario_id: userData.user.id,
+        datos: JSON.stringify({
+          porcentaje: nuevoPedido.descuento_pct,
+          motivo: nuevoPedido.descuento_motivo,
+          subtotal: nuevoPedido.descuento_subtotal,
+          total: nuevoPedido.precio_total,
+        }),
+      });
+    }
+
     setMostrarModal(false);
     setNuevoPedido(pedidoInicial);
     setStockDisponible(null);
@@ -408,7 +424,7 @@ const DashboardDisenador = () => {
   const guardarEdicion = async () => {
     if (!validarTelefono(pedidoEditar.cliente_contacto)) {
       alert(
-        "El número de teléfono del cliente es obligatorio y debe ser válido (7 a 15 dígitos).",
+        "El número de teléfono del cliente es obligatorio y debe ser válido (10 dígitos).",
       );
       return;
     }
@@ -437,7 +453,6 @@ const DashboardDisenador = () => {
         configuracion: pedidoEditar.configuracion,
         cliente_contacto: pedidoEditar.cliente_contacto,
         cantidad: parseInt(pedidoEditar.cantidad),
-        descuento: parseInt(pedidoEditar.cantidad) > 10,
         letrero_tipo: esLetreroEditar
           ? pedidoEditar.letrero_tipo || null
           : null,
@@ -1063,18 +1078,18 @@ const DashboardDisenador = () => {
                               </button>
                               <AccionesPedidoChatbot pedido={pedido} />
 
-{!pedido.validado && (
-  <button
-    className="btn-accion"
-    onClick={() =>
-      pedido.origen === "chatbot"
-        ? setPedidoValidar(pedido)
-        : validarPedido(pedido)
-    }
-  >
-    ✓ Validar
-  </button>
-)}
+                              {!pedido.validado && (
+                                <button
+                                  className="btn-accion"
+                                  onClick={() =>
+                                    pedido.origen === "chatbot"
+                                      ? setPedidoValidar(pedido)
+                                      : validarPedido(pedido)
+                                  }
+                                >
+                                  ✓ Validar
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -1177,371 +1192,18 @@ const DashboardDisenador = () => {
 
       {/* ── MODAL NUEVO PEDIDO ────────────────────────────────────── */}
       {mostrarModal && (
-        <div className="modal-overlay">
-          <div className="modal">
-            <h3>Nuevo Pedido</h3>
-            <div className="modal-grid">
-              <div className="modal-field">
-                <label>Nombre del cliente</label>
-                <input
-                  type="text"
-                  name="cliente_nombre"
-                  placeholder="Ej: Juan Pérez"
-                  value={nuevoPedido.cliente_nombre}
-                  onChange={handleChangePedido}
-                />
-              </div>
-
-              <div className="modal-field">
-                <label>Contacto</label>
-                <input
-                  type="text"
-                  name="cliente_contacto"
-                  placeholder="Teléfono o correo"
-                  value={nuevoPedido.cliente_contacto}
-                  onChange={handleChangePedido}
-                />
-              </div>
-
-              <div className="modal-field">
-                <label>Cantidad</label>
-                <input
-                  type="number"
-                  name="cantidad"
-                  min="1"
-                  value={nuevoPedido.cantidad}
-                  onChange={handleChangePedido}
-                />
-                {nuevoPedido.descuento && (
-                  <span className="descuento-aviso">
-                    ✅ Aplica descuento por volumen
-                  </span>
-                )}
-              </div>
-
-              <div className="modal-field">
-                <label>Prioridad</label>
-                <select
-                  name="prioridad"
-                  value={nuevoPedido.prioridad}
-                  onChange={handleChangePedido}
-                >
-                  <option value="baja">Baja</option>
-                  <option value="media">Media</option>
-                  <option value="alta">Alta</option>
-                </select>
-              </div>
-
-              <div className="modal-field">
-                <label>Precio del pedido ($)</label>
-                <input
-                  type="number"
-                  name="precio_total"
-                  min="0"
-                  step="0.01"
-                  placeholder="0.00"
-                  value={nuevoPedido.precio_total}
-                  onChange={handleChangePedido}
-                />
-              </div>
-
-              <div className="modal-field">
-                <label>Abono del cliente ($)</label>
-                <input
-                  type="number"
-                  name="abono"
-                  min="0"
-                  step="0.01"
-                  placeholder="0.00"
-                  value={nuevoPedido.abono}
-                  onChange={handleChangePedido}
-                />
-                {nuevoPedido.precio_total && (
-                  <span
-                    style={{
-                      fontSize: "12px",
-                      color: "#f59e0b",
-                      marginTop: "4px",
-                      display: "block",
-                    }}
-                  >
-                    Saldo pendiente: $
-                    {(
-                      parseFloat(nuevoPedido.precio_total || 0) -
-                      parseFloat(nuevoPedido.abono || 0)
-                    ).toFixed(2)}
-                  </span>
-                )}
-              </div>
-
-              <div className="modal-field modal-field-full">
-                <label
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "8px",
-                    cursor: "pointer",
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    name="esLetrero"
-                    checked={nuevoPedido.esLetrero}
-                    onChange={handleChangePedido}
-                  />
-                  ¿Es letrero?
-                </label>
-              </div>
-
-              {/* ── MATERIAL (si NO es letrero) ── */}
-              {!nuevoPedido.esLetrero && (
-                <>
-                  <div className="modal-field modal-field-full">
-                    <label>Material</label>
-                    <select
-                      name="material_id"
-                      value={nuevoPedido.material_id || ""}
-                      onChange={handleChangePedido}
-                    >
-                      <option value="">Seleccionar material...</option>
-                      {materiales
-                        .filter((m) => tipoMat(m) !== "laminacion")
-                        .map((mat) => (
-                          <option key={mat.id} value={mat.id}>
-                            {mat.nombre} {mat.subtipo ? `(${mat.subtipo})` : ""}{" "}
-                            — Disp: {formatoDisponible(mat)}
-                          </option>
-                        ))}
-                    </select>
-                    {stockDisponible &&
-                      stockDisponible.area_disponible_cm2 > 0 && (
-                        <span
-                          style={{
-                            fontSize: "12px",
-                            color: "#22c55e",
-                            marginTop: "4px",
-                          }}
-                        >
-                          ✅ Disponible: {formatoDisponible(stockDisponible)}
-                        </span>
-                      )}
-                    {stockDisponible &&
-                      !(stockDisponible.area_disponible_cm2 > 0) && (
-                        <span
-                          style={{
-                            fontSize: "12px",
-                            color: "#ef4444",
-                            marginTop: "4px",
-                          }}
-                        >
-                          ⚠️ Sin material. El pedido se registrará como
-                          "sin_material"
-                        </span>
-                      )}
-                  </div>
-
-                  {/* VINIL (obligatorio cuando el material es PVC) */}
-                  {esPVCSel && (
-                    <div className="modal-field modal-field-full">
-                      <label>Vinil (se descuenta junto al PVC)</label>
-                      <select
-                        name="vinil_id"
-                        value={nuevoPedido.vinil_id || ""}
-                        onChange={handleChangePedido}
-                      >
-                        <option value="">Seleccionar vinil...</option>
-                        {materiales
-                          .filter((m) => tipoMat(m) === "vinil")
-                          .map((mat) => (
-                            <option key={mat.id} value={mat.id}>
-                              {mat.nombre}{" "}
-                              {mat.subtipo ? `(${mat.subtipo})` : ""} — Disp:{" "}
-                              {formatoDisponible(mat)}
-                            </option>
-                          ))}
-                      </select>
-                    </div>
-                  )}
-
-                  {nuevoPedido.material_id && (
-                    <>
-                      <div className="modal-field">
-                        <label>Ancho (cm) — a lo ancho del rollo</label>
-                        <input
-                          type="number"
-                          name="ancho"
-                          min="1"
-                          placeholder="ej: 120"
-                          value={nuevoPedido.ancho}
-                          onChange={handleChangePedido}
-                        />
-                      </div>
-                      <div className="modal-field">
-                        <label>Largo (cm)</label>
-                        <input
-                          type="number"
-                          name="largo"
-                          min="1"
-                          placeholder="ej: 60"
-                          value={nuevoPedido.largo}
-                          onChange={handleChangePedido}
-                        />
-                      </div>
-                      {nuevoPedido.ancho && nuevoPedido.largo && consumoSel && (
-                        <span
-                          className="descuento-aviso"
-                          style={{
-                            gridColumn: "1 / -1",
-                            color: consumoSel.cabe ? "#94a3b8" : "#f59e0b",
-                          }}
-                        >
-                          Se usarán {consumoSel.texto} (incluye 5 cm de borde
-                          por lado)
-                          {!consumoSel.cabe &&
-                            " ⚠️ La pieza es más ancha que el rollo"}
-                        </span>
-                      )}
-                    </>
-                  )}
-
-                  {permiteLaminado && (
-                    <div className="modal-field modal-field-full">
-                      <label
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: "8px",
-                          cursor: "pointer",
-                        }}
-                      >
-                        <input
-                          type="checkbox"
-                          name="conLaminado"
-                          checked={nuevoPedido.conLaminado}
-                          onChange={handleChangePedido}
-                        />
-                        ¿Lleva laminado?
-                      </label>
-                      {nuevoPedido.conLaminado && (
-                        <select
-                          name="laminado_id"
-                          value={nuevoPedido.laminado_id}
-                          onChange={handleChangePedido}
-                          style={{ marginTop: "8px" }}
-                        >
-                          <option value="">Seleccionar laminación...</option>
-                          {materiales
-                            .filter((m) => tipoMat(m) === "laminacion")
-                            .map((mat) => (
-                              <option key={mat.id} value={mat.id}>
-                                {mat.nombre}{" "}
-                                {mat.subtipo ? `(${mat.subtipo})` : ""} — Disp:{" "}
-                                {formatoDisponible(mat)}
-                              </option>
-                            ))}
-                        </select>
-                      )}
-                    </div>
-                  )}
-                </>
-              )}
-
-              {/* ── CAMPOS DE LETRERO (si ES letrero) ── */}
-              {nuevoPedido.esLetrero && (
-                <>
-                  <div className="modal-field">
-                    <label>Tipo de letrero</label>
-                    <select
-                      name="letrero_tipo"
-                      value={nuevoPedido.letrero_tipo}
-                      onChange={handleChangePedido}
-                    >
-                      <option value="">Seleccionar...</option>
-                      <option value="luminoso">Luminoso</option>
-                      <option value="no_luminoso">No luminoso</option>
-                      <option value="Madera">Madera</option>
-                      <option value="Metal">Metal</option>
-                      <option value="otro">Otro</option>
-                    </select>
-                  </div>
-                  <div className="modal-field">
-                    <label>Alto (cm)</label>
-                    <input
-                      type="number"
-                      name="letrero_alto"
-                      min="0"
-                      placeholder="ej: 60"
-                      value={nuevoPedido.letrero_alto}
-                      onChange={handleChangePedido}
-                    />
-                  </div>
-                  <div className="modal-field">
-                    <label>Largo (cm)</label>
-                    <input
-                      type="number"
-                      name="letrero_largo"
-                      min="0"
-                      placeholder="ej: 120"
-                      value={nuevoPedido.letrero_largo}
-                      onChange={handleChangePedido}
-                    />
-                  </div>
-                </>
-              )}
-
-              <div className="modal-field">
-                <label>Configuración</label>
-                <select
-                  name="configuracion"
-                  value={nuevoPedido.configuracion}
-                  onChange={handleChangePedido}
-                >
-                  <option value="">Seleccionar...</option>
-                  <option value="BIDI">BIDI</option>
-                  <option value="ONE WAY">ONE WAY</option>
-                  <option value="otra">Otra</option>
-                </select>
-              </div>
-
-              <div className="modal-field">
-                <label>Fecha de entrega</label>
-                <input
-                  type="date"
-                  name="fecha_entrega"
-                  value={nuevoPedido.fecha_entrega}
-                  onChange={handleChangePedido}
-                />
-              </div>
-
-              <div className="modal-field modal-field-full">
-                <label>Especificaciones</label>
-                <textarea
-                  name="especificaciones"
-                  placeholder="Detalles del trabajo..."
-                  value={nuevoPedido.especificaciones}
-                  onChange={handleChangePedido}
-                  rows={3}
-                />
-              </div>
-            </div>
-
-            <div className="modal-buttons">
-              <button onClick={agregarPedido} className="btn-guardar">
-                Guardar
-              </button>
-              <button
-                onClick={() => {
-                  setMostrarModal(false);
-                  setNuevoPedido(pedidoInicial);
-                  setStockDisponible(null);
-                }}
-                className="btn-cancelar"
-              >
-                Cancelar
-              </button>
-            </div>
-          </div>
-        </div>
+        <AgregarPedido
+          nuevoPedido={nuevoPedido}
+          setNuevoPedido={setNuevoPedido}
+          materiales={materiales}
+          puedeDescontar={true}
+          onGuardar={agregarPedido}
+          onCancelar={() => {
+            setMostrarModal(false);
+            setNuevoPedido(pedidoInicial);
+            setStockDisponible(null);
+          }}
+        />
       )}
 
       {/* ── MODAL EDITAR PEDIDO ───────────────────────────────────── */}
@@ -1596,11 +1258,6 @@ const DashboardDisenador = () => {
                   value={pedidoEditar.cantidad || 1}
                   onChange={handleChangeEditar}
                 />
-                {parseInt(pedidoEditar.cantidad) > 10 && (
-                  <span className="descuento-aviso">
-                    ✅ Aplica descuento por volumen
-                  </span>
-                )}
               </div>
 
               <div className="modal-field">
@@ -2070,24 +1727,23 @@ const DashboardDisenador = () => {
       )}
 
       {pedidoValidar && (
-  <ValidarPedidoChatbot
-    pedido={pedidoValidar}
-    materiales={materiales}
-    onCerrar={() => setPedidoValidar(null)}
-    onValidado={() => {
-      setPedidoValidar(null);
-      cargarPedidos();
-      cargarMateriales();
-      toast.success("Pedido validado y material descontado", {
-        position: "bottom-right",
-        autoClose: 5000,
-        theme: "dark",
-        transition: Zoom,
-      });
-    }}
-  />
-)}
-
+        <ValidarPedidoChatbot
+          pedido={pedidoValidar}
+          materiales={materiales}
+          onCerrar={() => setPedidoValidar(null)}
+          onValidado={() => {
+            setPedidoValidar(null);
+            cargarPedidos();
+            cargarMateriales();
+            toast.success("Pedido validado y material descontado", {
+              position: "bottom-right",
+              autoClose: 5000,
+              theme: "dark",
+              transition: Zoom,
+            });
+          }}
+        />
+      )}
 
       <ToastContainer
         position="bottom-right"

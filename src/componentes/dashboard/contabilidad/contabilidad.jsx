@@ -868,16 +868,7 @@ const Contabilidad = ({ usuario }) => {
                             {expandido ? "Ocultar" : "Ver detalle"}
                           </button>
                         )}
-                        {r.usuario_id === usuario?.id && (
-                          <button
-                            className="ct-del"
-                            title="Eliminar registro"
-                            aria-label="Eliminar registro"
-                            onClick={() => handleEliminar(r)}
-                          >
-                            ✕
-                          </button>
-                        )}
+                        
                       </div>
                     </div>
 
