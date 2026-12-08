@@ -532,3 +532,7 @@
   object-fit: contain;
   flex-shrink: 0;
 }
+
+.envio-progreso { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: #f59e0b; }
+.spinner-envio { width: 14px; height: 14px; border: 2px solid rgba(245,158,11,.3); border-top-color: #f59e0b; border-radius: 50%; animation: envio-giro .8s linear infinite; }
+@keyframes envio-giro { to { transform: rotate(360deg); } }

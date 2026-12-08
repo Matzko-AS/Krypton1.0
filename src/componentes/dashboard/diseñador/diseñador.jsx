@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import AccionesPedidoChatbot from "../comunes/AccionesPedidoChatbot";
 import ValidarPedidoChatbot from "../comunes/ValidarPedidoChatbot";
 import { supabase } from "../../../supabase/supabaseClient";
@@ -58,7 +58,7 @@ const DashboardDisenador = () => {
   const [notificaciones, setNotificaciones] = useState([]);
   const [mostrarNotif, setMostrarNotif] = useState(false);
   const [envios, setEnvios] = useState({});
-
+  const enviosRef = useRef({});
   const navigate = useNavigate();
 
   const pedidoInicial = {
@@ -170,37 +170,59 @@ const DashboardDisenador = () => {
     }
   };
 
-  const cargarEnvios = async () => {
-    const { data, error } = await supabase
-      .from("envios_diseno")
-      .select("id, diseno_id, estado, error, created_at")
-      .order("created_at", { ascending: false });
-    if (error) return console.error("Error cargarEnvios:", error.message);
-    const mapa = {};
-    for (const e of data ?? []) if (!mapa[e.diseno_id]) mapa[e.diseno_id] = e;
-    setEnvios(mapa);
-  };
+const cargarEnvios = async () => {
+  const { data, error } = await supabase
+    .from("envios_diseno")
+    .select("id, diseno_id, estado, error, created_at")
+    .order("created_at", { ascending: false });
+  if (error) return console.error("Error cargarEnvios:", error.message);
 
-  const enviarDiseno = async (diseno) => {
-    const pedido = pedidos.find((p) => p.id === diseno.pedido_id);
-    const tel = (pedido?.cliente_contacto || "").replace(/\D/g, "");
-    if (!pedido?.whatsapp_jid && !/^(593|0)?9\d{8}$/.test(tel)) {
-      alert(
-        "El teléfono del pedido no es un celular ecuatoriano válido (09XXXXXXXX).",
-      );
-      return;
+  const mapa = {};
+  for (const e of data ?? []) if (!mapa[e.diseno_id]) mapa[e.diseno_id] = e;
+
+  // Aviso cuando un envío en curso termina
+  const previo = enviosRef.current;
+  for (const [id, e] of Object.entries(mapa)) {
+    const antes = previo[id]?.estado;
+    if (["pendiente", "enviando"].includes(antes)) {
+      if (e.estado === "enviado")
+        toast.success("Diseño enviado al cliente", {
+          position: "bottom-right", autoClose: 4000, theme: "dark", transition: Zoom,
+        });
+      if (e.estado === "error")
+        toast.error("No se pudo enviar: " + (e.error || "error desconocido"), {
+          position: "bottom-right", autoClose: 6000, theme: "dark", transition: Zoom,
+        });
     }
-    if (["pendiente", "enviando"].includes(envios[diseno.id]?.estado)) return;
+  }
+  enviosRef.current = mapa;
+  setEnvios(mapa);
+};
 
-    const { data: userData } = await supabase.auth.getUser();
-    const { error } = await supabase.from("envios_diseno").insert({
-      diseno_id: diseno.id,
-      pedido_id: diseno.pedido_id,
-      usuario_id: userData.user.id,
-    });
-    if (error) return alert("No se pudo solicitar el envío: " + error.message);
-    cargarEnvios();
-  };
+const enviarDiseno = async (diseno) => {
+  const pedido = pedidos.find((p) => p.id === diseno.pedido_id);
+  const tel = (pedido?.cliente_contacto || "").replace(/\D/g, "");
+  if (!pedido?.whatsapp_jid && !/^(593|0)?9\d{8}$/.test(tel)) {
+    alert("El teléfono del pedido no es un celular ecuatoriano válido (09XXXXXXXX).");
+    return;
+  }
+  if (!usuario?.id) return alert("No se pudo identificar tu sesión. Recarga la página.");
+  if (["pendiente", "enviando"].includes(envios[diseno.id]?.estado)) return;
+
+  // Feedback inmediato, sin esperar a la red
+  setEnvios((prev) => ({
+    ...prev,
+    [diseno.id]: { ...prev[diseno.id], estado: "pendiente", error: null },
+  }));
+
+  const { error } = await supabase.from("envios_diseno").insert({
+    diseno_id: diseno.id,
+    pedido_id: diseno.pedido_id,
+    usuario_id: usuario.id,
+  });
+  if (error) alert("No se pudo solicitar el envío: " + error.message);
+  cargarEnvios();
+};
 
   const descargarDiseno = async (d) => {
     // Descarga el archivo original, byte por byte (sin perder calidad ni metadatos)
@@ -680,33 +702,43 @@ const DashboardDisenador = () => {
     cargarPedidos();
     cargarMateriales();
   };
-  const rechazarDiseno = async (diseno) => {
-    const confirmar = window.confirm(
-      "¿Rechazar este diseño? Se borrará el archivo por completo y tendrás que subir uno nuevo.",
-    );
-    if (!confirmar) return;
+const rechazarDiseno = async (diseno) => {
+  const confirmar = window.confirm(
+    "¿Rechazar este diseño? Se borrará el archivo por completo y tendrás que subir uno nuevo.",
+  );
+  if (!confirmar) return;
 
+  setProcesando(true);
+  try {
     if (diseno.hash_archivo) {
-      const { error: errStorage } = await supabase.storage
+      const { error } = await supabase.storage
         .from("disenos")
         .remove([diseno.hash_archivo]);
-      if (errStorage)
-        return alert("No se pudo borrar el archivo: " + errStorage.message);
+      if (error) throw error;
     }
     const { error: errDb } = await supabase
       .from("disenos")
       .delete()
       .eq("id", diseno.id);
-    if (errDb) return alert("No se pudo borrar el diseño: " + errDb.message);
+    if (errDb) throw errDb;
 
     await supabase
       .from("pedidos")
       .update({ estado: "en_diseño" })
       .eq("id", diseno.pedido_id);
+
+    toast.success("Diseño rechazado y borrado", {
+      position: "bottom-right", autoClose: 4000, theme: "dark", transition: Zoom,
+    });
+  } catch (e) {
+    alert("No se pudo rechazar el diseño: " + e.message);
+  } finally {
+    setProcesando(false);
     cargarDisenos();
     cargarEnvios();
     cargarPedidos();
-  };
+  }
+};
 
   // ─── ACCIONES PEDIDOS ───────────────────────────────────────────────
 
@@ -1273,26 +1305,20 @@ const DashboardDisenador = () => {
                                         <button
                                           className="btn-eliminar"
                                           onClick={() => rechazarDiseno(d)}
+                                          disabled={procesando}
                                         >
                                           Rechazar
                                         </button>
                                       </>
                                     );
 
-                                  if (
-                                    estado === "pendiente" ||
-                                    estado === "enviando"
-                                  )
-                                    return (
-                                      <span
-                                        style={{
-                                          fontSize: "12px",
-                                          color: "#f59e0b",
-                                        }}
-                                      >
-                                        Enviando…
-                                      </span>
-                                    );
+if (estado === "pendiente" || estado === "enviando")
+  return (
+    <span className="envio-progreso">
+      <span className="spinner-envio" />
+      Enviando al cliente…
+    </span>
+  );
 
                                   return (
                                     <>
