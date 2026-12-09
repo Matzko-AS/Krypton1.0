@@ -198,6 +198,13 @@ const cargarEnvios = async () => {
   enviosRef.current = mapa;
   setEnvios(mapa);
 };
+const cargarDatos = () => {
+  cargarPedidos();
+  cargarMateriales();
+  cargarDisenos();
+  cargarEnvios();
+  cargarNotificaciones();
+};
 
 const enviarDiseno = async (diseno) => {
   const pedido = pedidos.find((p) => p.id === diseno.pedido_id);
@@ -711,16 +718,26 @@ const rechazarDiseno = async (diseno) => {
   setProcesando(true);
   try {
     if (diseno.hash_archivo) {
-      const { error } = await supabase.storage
+      const { data: borrados, error } = await supabase.storage
         .from("disenos")
         .remove([diseno.hash_archivo]);
       if (error) throw error;
+      if (!borrados?.length)
+        throw new Error(
+          "El archivo no se borró del storage (falta la política DELETE del bucket o ya no existía).",
+        );
     }
-    const { error: errDb } = await supabase
+
+    const { data: filas, error: errDb } = await supabase
       .from("disenos")
       .delete()
-      .eq("id", diseno.id);
+      .eq("id", diseno.id)
+      .select("id");
     if (errDb) throw errDb;
+    if (!filas?.length)
+      throw new Error(
+        "La base de datos no permitió borrar el diseño (revisa las políticas de la tabla disenos).",
+      );
 
     await supabase
       .from("pedidos")
@@ -728,9 +745,13 @@ const rechazarDiseno = async (diseno) => {
       .eq("id", diseno.pedido_id);
 
     toast.success("Diseño rechazado y borrado", {
-      position: "bottom-right", autoClose: 4000, theme: "dark", transition: Zoom,
+      position: "bottom-right",
+      autoClose: 4000,
+      theme: "dark",
+      transition: Zoom,
     });
   } catch (e) {
+    console.error("Error al rechazar:", e);
     alert("No se pudo rechazar el diseño: " + e.message);
   } finally {
     setProcesando(false);
@@ -1012,14 +1033,21 @@ const rechazarDiseno = async (diseno) => {
             {["pedidos", "disenos"].includes(seccion) && (
               <BuscarOrdenar key={seccion} tipo={seccion} {...filtro} />
             )}
-            {seccion === "pedidos" && (
-              <button
-                className="btn-nuevo"
-                onClick={() => setMostrarModal(true)}
-              >
-                + Nuevo Pedido
-              </button>
-            )}
+{seccion === "pedidos" && (
+  <>
+    <button
+      className="hd-refresh"
+      onClick={cargarDatos}
+      title="Actualizar"
+      aria-label="Actualizar"
+    >
+      <img src="/iconos/actualizar.svg" alt="" className="nav-icon" />
+    </button>
+    <button className="btn-nuevo" onClick={() => setMostrarModal(true)}>
+      + Nuevo Pedido
+    </button>
+  </>
+)}
             {seccion === "disenos" && (
               <button
                 className="btn-nuevo"
