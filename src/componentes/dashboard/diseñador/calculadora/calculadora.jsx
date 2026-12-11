@@ -260,12 +260,7 @@ const Calculadora = ({ usuario }) => {
         >
           Letrero
         </button>
-        <button
-          className={`modo-tab ${modo === "lapida" ? "active" : ""}`}
-          onClick={() => handleModoChange("lapida")}
-        >
-          Lápida
-        </button>
+
       </div>
 
       <div className="calc-body">
