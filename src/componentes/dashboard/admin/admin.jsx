@@ -2,7 +2,9 @@ import { useState, useEffect, useMemo } from "react"
 import { useNavigate } from "react-router-dom"
 import { supabase } from "../../../supabase/supabaseClient"
 import "./admin.css"
+import NuevoUsuario from "./NuevoUsuario"
 
+ 
 /* ── Helpers ───────────────────────────────────────────────────────── */
 const TZ = "America/Guayaquil"
 const fechaISO = (d = new Date()) =>
@@ -117,6 +119,7 @@ const DashboardAdmin = () => {
   const [filtroEstado, setFiltroEstado] = useState("todos")
   const [busqCliente, setBusqCliente] = useState("")
   const [busqFactura, setBusqFactura] = useState("")
+  const [modalUsuario, setModalUsuario] = useState(false)
 
   const hoy = fechaISO()
 
@@ -553,7 +556,14 @@ const DashboardAdmin = () => {
 
           {/* USUARIOS */}
           {seccion === "usuarios" && (
+
             <div className="adm-card">
+                  <div className="adm-barra">
+      <span className="adm-conteo">{usuarios.length} usuarios</span>
+      <button className="adm-btn-lateral" onClick={() => setModalUsuario(true)}>
+        + Nuevo usuario
+      </button>
+    </div>
               <Tabla
                 columnas={["Nombre", "Usuario", "Correo", "Rol", "Pedidos creados", "Registros contables"]}
                 vacio="No hay usuarios."
@@ -594,6 +604,13 @@ const DashboardAdmin = () => {
           )}
         </div>
       </main>
+      {modalUsuario && (
+  <NuevoUsuario
+    usuarios={usuarios}
+    onCerrar={() => setModalUsuario(false)}
+    onCreado={cargarTodo}
+  />
+)}
     </div>
   )
 }
