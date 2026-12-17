@@ -922,7 +922,7 @@ const rechazarDiseno = async (diseno) => {
 
   // Búsqueda y orden (lupa)
   const pedidosVista = filtrarYOrdenar(
-    pedidos,
+    pedidos.filter((pedido) => pedido.estado !== "terminado"),
     "pedidos",
     filtro.q,
     filtro.orden,
@@ -1142,7 +1142,9 @@ const rechazarDiseno = async (diseno) => {
                 </p>
               ) : pedidosVista.length === 0 ? (
                 <p className="texto-secondary">
-                  No se encontraron pedidos con “{filtro.q}”.
+                  {filtro.q
+                    ? `No se encontraron pedidos con “${filtro.q}”.`
+                    : "No hay pedidos pendientes."}
                 </p>
               ) : (
                 <div className="tabla-wrapper">
@@ -1150,7 +1152,6 @@ const rechazarDiseno = async (diseno) => {
                     <thead>
                       <tr>
                         <th>Cliente</th>
-                        <th>Contacto</th>
                         <th>Estado</th>
                         <th>Prioridad</th>
                         <th>Entrega</th>
@@ -1161,7 +1162,6 @@ const rechazarDiseno = async (diseno) => {
                       {pedidosVista.map((pedido) => (
                         <tr key={pedido.id}>
                           <td>{pedido.cliente_nombre || "—"}</td>
-                          <td>{pedido.cliente_contacto || "—"}</td>
                           <td>
                             <span
                               className="badge"
@@ -1211,13 +1211,6 @@ const rechazarDiseno = async (diseno) => {
                                 disabled={procesando}
                               >
                                 {procesando ? "..." : "Eliminar"}
-                              </button>
-                              <button
-                                className="btn-finalizar"
-                                onClick={() => finalizarPedido(pedido)}
-                                disabled={procesando}
-                              >
-                                {procesando ? "..." : "Fin"}
                               </button>
                               <AccionesPedidoChatbot pedido={pedido} />
 
