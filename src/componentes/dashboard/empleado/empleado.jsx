@@ -165,6 +165,31 @@ const DashboardEmpleado = () => {
 
   const fmt = (n) => `$${Number(n || 0).toFixed(2)}`;
 
+  const descargarDiseno = async (diseno) => {
+    if (!diseno.hash_archivo) {
+      return alert("No se encontró el archivo para descargar.");
+    }
+
+    const { data, error } = await supabase.storage
+      .from("disenos")
+      .download(diseno.hash_archivo);
+    if (error) return alert("No se pudo descargar: " + error.message);
+
+    const ext = diseno.hash_archivo.split(".").pop();
+    const nombre = (pedidoVer?.cliente_nombre || "diseno").replace(
+      /[^\w-]+/g,
+      "_",
+    );
+    const url = URL.createObjectURL(data);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${nombre}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
   const colorEstado = (estado) => {
     const colores = {
       pendiente: "#f59e0b",
@@ -1398,6 +1423,7 @@ const DashboardEmpleado = () => {
                         display: "flex",
                         alignItems: "center",
                         gap: "8px",
+                        flexWrap: "wrap",
                       }}
                     >
                       {d.archivo_url ? (
@@ -1409,10 +1435,19 @@ const DashboardEmpleado = () => {
                         >
                           Ver archivo ↗
                         </a>
-                      ) : (
+                      ) : !d.hash_archivo ? (
                         <span style={{ color: "#64748b", fontSize: "13px" }}>
                           Sin archivo / ya eliminado
                         </span>
+                      ) : null}
+                      {d.hash_archivo && (
+                        <button
+                          type="button"
+                          className="btn-accion"
+                          onClick={() => descargarDiseno(d)}
+                        >
+                          Descargar
+                        </button>
                       )}
                     </div>
                   ))}
