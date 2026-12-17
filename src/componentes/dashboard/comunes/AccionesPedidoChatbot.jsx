@@ -16,7 +16,7 @@ const AccionesPedidoChatbot = ({ pedido }) => {
   const [mensajes, setMensajes] = useState([])
   const [error, setError] = useState("")
 
-  if (pedido.origen !== "chatbot") return null
+  
 
   const numero = numeroWhatsApp(pedido)
 
