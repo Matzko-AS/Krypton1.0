@@ -165,7 +165,7 @@ const DashboardEmpleado = () => {
 
   const fmt = (n) => `$${Number(n || 0).toFixed(2)}`;
 
-  const descargarDiseno = async (diseno) => {
+  const descargarDiseno = async (diseno, pedido = pedidoVer) => {
     if (!diseno.hash_archivo) {
       return alert("No se encontró el archivo para descargar.");
     }
@@ -176,7 +176,7 @@ const DashboardEmpleado = () => {
     if (error) return alert("No se pudo descargar: " + error.message);
 
     const ext = diseno.hash_archivo.split(".").pop();
-    const nombre = (pedidoVer?.cliente_nombre || "diseno").replace(
+    const nombre = (pedido?.cliente_nombre || "diseno").replace(
       /[^\w-]+/g,
       "_",
     );
@@ -1145,6 +1145,22 @@ const DashboardEmpleado = () => {
                               >
                                 Ver
                               </button>
+                              {(pedido.disenos || [])
+                                .filter((diseno) => diseno.hash_archivo)
+                                .map((diseno, index, disenos) => (
+                                  <button
+                                    key={diseno.id}
+                                    type="button"
+                                    className="btn-accion"
+                                    onClick={() =>
+                                      descargarDiseno(diseno, pedido)
+                                    }
+                                  >
+                                    {disenos.length > 1
+                                      ? `Descargar ${index + 1}`
+                                      : "Descargar"}
+                                  </button>
+                                ))}
                               <button
                                 className="btn-finalizar"
                                 disabled={procesando}
@@ -1423,7 +1439,6 @@ const DashboardEmpleado = () => {
                         display: "flex",
                         alignItems: "center",
                         gap: "8px",
-                        flexWrap: "wrap",
                       }}
                     >
                       {d.archivo_url ? (
@@ -1440,15 +1455,6 @@ const DashboardEmpleado = () => {
                           Sin archivo / ya eliminado
                         </span>
                       ) : null}
-                      {d.hash_archivo && (
-                        <button
-                          type="button"
-                          className="btn-accion"
-                          onClick={() => descargarDiseno(d)}
-                        >
-                          Descargar
-                        </button>
-                      )}
                     </div>
                   ))}
                 </div>
