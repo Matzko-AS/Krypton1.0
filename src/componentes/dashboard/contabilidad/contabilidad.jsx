@@ -342,7 +342,8 @@ const Contabilidad = ({ usuario }) => {
 
   // ── Formulario ─────────────────────────────────────────────────────
   const [tipo, setTipo] = useState("venta")
-  const [conFactura, setConFactura] = useState(false)
+  const [cedula, setCedula] = useState("")
+  const [categoria, setCategoria] = useState("Materiales")
   const [descripcion, setDescripcion] = useState("")
   const [monto, setMonto] = useState("")
   const [clienteNombre, setClienteNombre] = useState("")
@@ -372,7 +373,7 @@ const Contabilidad = ({ usuario }) => {
       .from("contabilidad")
       .select(
         `id, tipo, descripcion, monto, fecha, created_at, usuario_id,
-         cliente_nombre, cliente_contacto, cliente_direccion, detalle,
+         cliente_nombre, cliente_contacto, cliente_direccion, cliente_cedula, detalle,
          usuarios ( nombre )`
       )
       .eq("fecha", fechaVista)
@@ -401,7 +402,11 @@ const Contabilidad = ({ usuario }) => {
   const agregarItem = () => setItems((prev) => [...prev, nuevoItem()])
   // Si queda una sola línea, se reinicia en vez de borrarla (permite quitar un pedido agregado)
   const quitarItem = (id) =>
-    setItems((prev) => (prev.length > 1 ? prev.filter((it) => it.id !== id) : [nuevoItem()]))
+    setItems((prev) => {
+      const q = prev.find((it) => it.id === id)
+      const resto = prev.filter((it) => (q.pedido_id ? it.pedido_id !== q.pedido_id : it.id !== id))
+      return resto.length ? resto : [nuevoItem()]
+    })
 
   const totalFactura = useMemo(
     () =>
@@ -418,7 +423,7 @@ const Contabilidad = ({ usuario }) => {
     const { data, error } = await supabase
       .from("pedidos")
       .select(
-        "id, cliente_nombre, cliente_contacto, cliente_direccion, especificaciones, precio_total, estado, created_at"
+        "id, cliente_nombre, cliente_contacto, cliente_direccion, especificaciones, precio_total, abono, estado, created_at"
       )
       .gt("precio_total", 0)
       .or("facturado.is.null,facturado.eq.false")
@@ -428,8 +433,8 @@ const Contabilidad = ({ usuario }) => {
   }
 
   useEffect(() => {
-    if (conFactura) cargarPedidosDisp()
-  }, [conFactura])
+    if (tipo === "venta") cargarPedidosDisp()
+  }, [tipo])
 
   const idsAgregados = items.map((it) => it.pedido_id).filter(Boolean)
   const pedidosElegibles = pedidosDisp.filter((p) => !idsAgregados.includes(p.id))
@@ -437,18 +442,20 @@ const Contabilidad = ({ usuario }) => {
   const agregarPedidoAFactura = (pedidoId) => {
     const p = pedidosDisp.find((x) => x.id === pedidoId)
     if (!p) return
-    const linea = {
+    const abono = Number(p.abono) || 0
+    const base = { pedido_id: p.id, cantidad: 1 }
+    const lineas = [{
+      ...base,
       id: `it_${Date.now()}_${idCounter++}`,
-      pedido_id: p.id,
-      descripcion: `Pedido — ${p.cliente_nombre || "Sin nombre"}${
-        p.especificaciones ? `: ${p.especificaciones.slice(0, 50)}` : ""
-      }`,
-      cantidad: 1,
+      precio_total: p.precio_total,
+      descripcion: `Pedido: ${p.especificaciones?.slice(0, 50) || p.cliente_nombre || "sin detalle"}`,
       precio: String(p.precio_total),
-    }
+    }]
+    if (abono > 0)
+      lineas.push({ ...base, id: `it_${Date.now()}_${idCounter++}`, esAbono: true, descripcion: "Abono anterior", precio: String(-abono) })
     setItems((prev) => {
-      const soloVacia = prev.length === 1 && !prev[0].descripcion.trim() && !prev[0].precio
-      return soloVacia ? [linea] : [...prev, linea]
+      const vacia = prev.length === 1 && !prev[0].descripcion.trim() && !prev[0].precio
+      return vacia ? lineas : [...prev, ...lineas]
     })
     if (!clienteNombre.trim()) setClienteNombre(p.cliente_nombre || "")
     if (!clienteContacto.trim()) setClienteContacto(p.cliente_contacto || "")
@@ -457,77 +464,67 @@ const Contabilidad = ({ usuario }) => {
 
   const resetForm = () => {
     setTipo("venta")
-    setConFactura(false)
     setDescripcion("")
     setMonto("")
     setClienteNombre("")
+    setCedula("")
     setClienteContacto("")
     setClienteDireccion("")
     setItems([nuevoItem()])
     setError("")
   }
 
-  // ── Guardar ────────────────────────────────────────────────────────
   const handleGuardar = async () => {
     setError("")
     let payload = { tipo, usuario_id: usuario?.id, fecha: hoyISO() }
-    let pedidosFacturados = []
+    let lineasPedido = []
 
-    if (conFactura) {
-      const validos = items.filter((it) => it.descripcion.trim() && Number(it.precio) > 0)
-      if (validos.length === 0)
+    if (tipo === "venta") {
+      const validos = items.filter((it) => it.descripcion.trim() && (Number(it.precio) || it.pedido_id))
+      lineasPedido = validos.filter((it) => it.pedido_id && !it.esAbono)
+      const detalle = validos.map((it) => {
+        const cantidad = parseFloat(it.cantidad) || 1
+        const precio = parseFloat(it.precio) || 0
+        return { pedido_id: it.pedido_id, descripcion: it.descripcion.trim(), cantidad, precio, subtotal: cantidad * precio }
+      })
+      const total = Number(detalle.reduce((s, d) => s + d.subtotal, 0).toFixed(2))
+      if (!detalle.length || total < 0 || (total === 0 && !lineasPedido.length))
         return setError("Agrega al menos una línea con descripción y precio.")
-      if (totalFactura <= 0) return setError("El total debe ser mayor a $0.")
-
-      pedidosFacturados = validos.map((it) => it.pedido_id).filter(Boolean)
-
+      if (cedula && !/^(\d{10}|\d{13})$/.test(cedula))
+        return setError("La cédula tiene 10 dígitos y el RUC 13.")
+      const nombre = clienteNombre.trim() || "CONSUMIDOR FINAL"
       payload = {
         ...payload,
-        descripcion: `Factura — ${clienteNombre.trim() || "Cliente sin nombre"} (${validos.length} línea${validos.length > 1 ? "s" : ""})`,
-        monto: Number(totalFactura.toFixed(2)),
-        cliente_nombre: clienteNombre.trim() || null,
+        descripcion: `${nombre}: ${detalle[0].descripcion}`,
+        monto: total,
+        cliente_nombre: nombre,
+        cliente_cedula: cedula || "9999999999999",
         cliente_contacto: clienteContacto.trim() || null,
         cliente_direccion: clienteDireccion.trim() || null,
-        detalle: validos.map((it) => {
-          const cantidad = parseFloat(it.cantidad) || 1
-          const precio = parseFloat(it.precio) || 0
-          return {
-            ...(it.pedido_id ? { pedido_id: it.pedido_id } : {}),
-            descripcion: it.descripcion.trim(),
-            cantidad,
-            precio,
-            subtotal: cantidad * precio,
-          }
-        }),
+        detalle,
       }
     } else {
       if (!descripcion.trim()) return setError("Escribe una descripción.")
-      if (!monto || isNaN(monto) || Number(monto) <= 0)
-        return setError("El monto debe ser mayor a $0.")
-      payload = {
-        ...payload,
-        descripcion: descripcion.trim(),
-        monto: Number(parseFloat(monto).toFixed(2)),
-      }
+      if (!(Number(monto) > 0)) return setError("El monto debe ser mayor a $0.")
+      payload = { ...payload, categoria, descripcion: `${categoria}: ${descripcion.trim()}`, monto: Number(Number(monto).toFixed(2)) }
     }
 
     setGuardando(true)
     const { error: err } = await supabase.from("contabilidad").insert(payload)
-    setGuardando(false)
-
-    if (err) return setError("Error al guardar: " + err.message)
-
-    // Marca como facturados los pedidos incluidos en la factura
-    if (pedidosFacturados.length > 0) {
-      const { error: errFac } = await supabase
-        .from("pedidos")
-        .update({ facturado: true })
-        .in("id", pedidosFacturados)
-      if (errFac) console.error("No se pudo marcar facturado:", errFac.message)
+    if (err) {
+      setGuardando(false)
+      return setError("Error al guardar: " + err.message)
     }
-
+    // Pedido cobrado: saldo en 0 y facturado (así el trigger no lo registra dos veces)
+    for (const it of lineasPedido) {
+      const { error: errPed } = await supabase
+        .from("pedidos")
+        .update({ facturado: true, abono: it.precio_total })
+        .eq("id", it.pedido_id)
+      if (errPed) window.alert("La venta se guardó, pero no se actualizó el pedido: " + errPed.message)
+    }
+    setGuardando(false)
     resetForm()
-    // El registro se guarda con fecha de hoy: si estabas viendo otro día, vuelve a hoy
     if (fechaVista === hoyISO()) await cargarRegistros()
     else setFechaVista(hoyISO())
   }
@@ -849,7 +846,7 @@ const Contabilidad = ({ usuario }) => {
                         <p className="ct-row-desc">{r.descripcion}</p>
                         <p className="ct-row-meta">
                           {r.usuarios?.nombre ?? "—"}
-                          {esFactura && <span className="ct-tag">Factura</span>}
+                          {esFactura && <span className="ct-tag">Nota de venta</span>}
                         </p>
                       </div>
 
@@ -877,7 +874,7 @@ const Contabilidad = ({ usuario }) => {
                         <div className="ct-invoice-client">
                           <div>
                             <span>Cliente</span>
-                            <p>{r.cliente_nombre || "Sin nombre"}</p>
+                            <p>{r.cliente_nombre || "Sin nombre"}{r.cliente_cedula ? ` (${r.cliente_cedula})` : ""}</p>
                           </div>
                           <div>
                             <span>Contacto</span>
@@ -949,156 +946,78 @@ const Contabilidad = ({ usuario }) => {
             </button>
           </div>
 
-          <div className="ct-seg" role="tablist" aria-label="Modo de registro">
-            <button
-              role="tab"
-              aria-selected={!conFactura}
-              className={!conFactura ? "on" : ""}
-              onClick={() => setConFactura(false)}
-            >
-              Consumidor final
-            </button>
-            <button
-              role="tab"
-              aria-selected={conFactura}
-              className={conFactura ? "on" : ""}
-              onClick={() => setConFactura(true)}
-            >
-              Con factura
-            </button>
-          </div>
-
-          {conFactura ? (
+          {tipo === "venta" ? (
             <>
               <div className="ct-field">
-                <label htmlFor="ct-cli">Cliente</label>
-                <input
-                  id="ct-cli"
-                  className="ct-input"
-                  placeholder="Nombre del cliente"
-                  value={clienteNombre}
-                  onChange={(e) => setClienteNombre(e.target.value)}
-                />
-              </div>
-              <div className="ct-field-row">
-                <input
-                  className="ct-input"
-                  placeholder="Teléfono o correo"
-                  value={clienteContacto}
-                  onChange={(e) => setClienteContacto(e.target.value)}
-                  aria-label="Contacto"
-                />
-                <input
-                  className="ct-input"
-                  placeholder="Dirección (opcional)"
-                  value={clienteDireccion}
-                  onChange={(e) => setClienteDireccion(e.target.value)}
-                  aria-label="Dirección"
-                />
-              </div>
-
-              <div className="ct-field">
-                <label htmlFor="ct-ped">Agregar pedido</label>
-                <select
-                  id="ct-ped"
-                  className="ct-input"
-                  value=""
-                  onChange={(e) => e.target.value && agregarPedidoAFactura(e.target.value)}
-                >
-                  <option value="">
-                    {pedidosElegibles.length
-                      ? "Seleccionar pedido..."
-                      : "No hay pedidos por facturar"}
-                  </option>
+                <label htmlFor="ct-ped">Cobrar un pedido (opcional)</label>
+                <select id="ct-ped" className="ct-input" value=""
+                  onChange={(e) => e.target.value && agregarPedidoAFactura(e.target.value)}>
+                  <option value="">{pedidosElegibles.length ? "Seleccionar pedido..." : "No hay pedidos por cobrar"}</option>
                   {pedidosElegibles.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.cliente_nombre || "Sin nombre"} — {fmt(p.precio_total)} ({p.estado})
+                      {p.cliente_nombre || "Sin nombre"}, falta {fmt(p.precio_total - (p.abono || 0))}
                     </option>
                   ))}
                 </select>
               </div>
-
+              <div className="ct-field-row">
+                <input className="ct-input" placeholder="Cliente (vacío = consumidor final)" aria-label="Cliente"
+                  value={clienteNombre} onChange={(e) => setClienteNombre(e.target.value)} />
+                <input className="ct-input" placeholder="Cédula o RUC" aria-label="Cédula o RUC" inputMode="numeric" maxLength={13}
+                  value={cedula} onChange={(e) => setCedula(e.target.value.replace(/\D/g, ""))} />
+              </div>
+              <div className="ct-field-row">
+                <input className="ct-input" placeholder="Teléfono o correo" aria-label="Contacto"
+                  value={clienteContacto} onChange={(e) => setClienteContacto(e.target.value)} />
+                <input className="ct-input" placeholder="Dirección" aria-label="Dirección"
+                  value={clienteDireccion} onChange={(e) => setClienteDireccion(e.target.value)} />
+              </div>
               <div className="ct-lines">
-                <p className="ct-lines-title">Detalle</p>
+                <p className="ct-lines-title">Detalle (cantidad y precio)</p>
                 {items.map((it) => (
                   <div className="ct-line" key={it.id}>
-                    <input
-                      className="ct-input ct-line-desc"
-                      placeholder="ej: Impresión lona 3x2"
-                      value={it.descripcion}
-                      onChange={(e) => actualizarItem(it.id, "descripcion", e.target.value)}
-                      aria-label="Descripción de la línea"
-                    />
-                    <input
-                      type="number"
-                      min="1"
-                      className="ct-input"
-                      value={it.cantidad}
-                      onChange={(e) => actualizarItem(it.id, "cantidad", e.target.value)}
-                      aria-label="Cantidad"
-                    />
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      className="ct-input"
-                      placeholder="0.00"
-                      value={it.precio}
-                      onChange={(e) => actualizarItem(it.id, "precio", e.target.value)}
-                      aria-label="Precio unitario"
-                    />
-                    <span className="ct-line-sub">
-                      {fmt((parseFloat(it.cantidad) || 0) * (parseFloat(it.precio) || 0))}
-                    </span>
-                    <button
-                      className="ct-del"
-                      onClick={() => quitarItem(it.id)}
-                      disabled={items.length === 1 && !it.pedido_id}
-                      aria-label="Quitar línea"
-                    >
-                      ✕
-                    </button>
+                    <input className="ct-input ct-line-desc" placeholder="ej: Impresión lona 3x2" aria-label="Descripción"
+                      readOnly={it.esAbono} value={it.descripcion}
+                      onChange={(e) => actualizarItem(it.id, "descripcion", e.target.value)} />
+                    <input type="number" min="1" className="ct-input" aria-label="Cantidad"
+                      readOnly={it.esAbono} value={it.cantidad}
+                      onChange={(e) => actualizarItem(it.id, "cantidad", e.target.value)} />
+                    <input type="number" step="0.01" className="ct-input" placeholder="0.00" aria-label="Precio unitario"
+                      readOnly={it.esAbono} value={it.precio}
+                      onChange={(e) => actualizarItem(it.id, "precio", e.target.value)} />
+                    <span className="ct-line-sub">{fmt((parseFloat(it.cantidad) || 0) * (parseFloat(it.precio) || 0))}</span>
+                    <button className="ct-del" aria-label="Quitar línea" disabled={it.esAbono}
+                      onClick={() => quitarItem(it.id)}>✕</button>
                   </div>
                 ))}
-                <button className="ct-add" onClick={agregarItem}>
-                  + Agregar línea
-                </button>
+                <button className="ct-add" onClick={agregarItem}>+ Agregar línea</button>
               </div>
-
               <div className="ct-total">
-                <span>Total factura</span>
+                <span>Total a cobrar</span>
                 <strong>{fmt(totalFactura)}</strong>
               </div>
             </>
           ) : (
             <>
               <div className="ct-field">
+                <label htmlFor="ct-cat">Categoría</label>
+                <select id="ct-cat" className="ct-input" value={categoria} onChange={(e) => setCategoria(e.target.value)}>
+                  {["Materiales", "Sueldos", "Servicios básicos", "Transporte", "Mantenimiento", "Otros"].map((c) => (
+                    <option key={c}>{c}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="ct-field">
                 <label htmlFor="ct-desc">Descripción</label>
-                <input
-                  id="ct-desc"
-                  type="text"
-                  className="ct-input"
-                  placeholder="ej: Impresión banner cliente X"
-                  value={descripcion}
-                  onChange={(e) => setDescripcion(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && handleGuardar()}
-                  maxLength={120}
-                />
+                <input id="ct-desc" className="ct-input" maxLength={120} placeholder="ej: 2 rollos de lona"
+                  value={descripcion} onChange={(e) => setDescripcion(e.target.value)} />
               </div>
               <div className="ct-field">
                 <label htmlFor="ct-monto">Monto</label>
                 <div className="ct-money">
                   <span>$</span>
-                  <input
-                    id="ct-monto"
-                    type="number"
-                    placeholder="0.00"
-                    min="0.01"
-                    step="0.01"
-                    value={monto}
-                    onChange={(e) => setMonto(e.target.value)}
-                    onKeyDown={(e) => e.key === "Enter" && handleGuardar()}
-                  />
+                  <input id="ct-monto" type="number" min="0.01" step="0.01" placeholder="0.00"
+                    value={monto} onChange={(e) => setMonto(e.target.value)} />
                 </div>
               </div>
             </>
