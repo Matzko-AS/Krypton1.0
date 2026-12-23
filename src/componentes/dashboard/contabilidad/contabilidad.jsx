@@ -339,6 +339,10 @@ const Contabilidad = ({ usuario }) => {
   const [cargando, setCargando] = useState(false)
   const [filtro, setFiltro] = useState("todos") // todos | venta | gasto
   const [abierto, setAbierto] = useState(null) // id de factura expandida
+  const [vista, setVista] = useState("contabilidad")
+  const [pedidosTerminados, setPedidosTerminados] = useState([])
+  const [cargandoTerminados, setCargandoTerminados] = useState(false)
+  const [errorTerminados, setErrorTerminados] = useState("")
 
   // ── Formulario ─────────────────────────────────────────────────────
   const [tipo, setTipo] = useState("venta")
@@ -353,6 +357,7 @@ const Contabilidad = ({ usuario }) => {
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState("")
   const [pedidosDisp, setPedidosDisp] = useState([]) // pedidos con precio sin facturar
+  const [errorPedidosDisp, setErrorPedidosDisp] = useState("")
 
   // ── Paneles ────────────────────────────────────────────────────────
   const [mostrarPrecios, setMostrarPrecios] = useState(false)
@@ -429,12 +434,48 @@ const Contabilidad = ({ usuario }) => {
       .or("facturado.is.null,facturado.eq.false")
       .order("created_at", { ascending: false })
       .limit(100)
-    if (!error) setPedidosDisp(data || [])
+    if (error) {
+      setErrorPedidosDisp("No se pudieron cargar los pedidos: " + error.message)
+      return
+    }
+    setPedidosDisp(data || [])
+    setErrorPedidosDisp("")
   }
 
   useEffect(() => {
     if (tipo === "venta") cargarPedidosDisp()
   }, [tipo])
+
+  const cargarPedidosTerminados = async () => {
+    setCargandoTerminados(true)
+    setErrorTerminados("")
+    try {
+      const filas = []
+      const tam = 1000
+      for (let ini = 0; ; ini += tam) {
+        const { data, error } = await supabase
+          .from("pedidos")
+          .select(
+            "id, cliente_nombre, cliente_contacto, cliente_direccion, especificaciones, precio_total, abono, facturado, created_at"
+          )
+          .eq("estado", "terminado")
+          .order("created_at", { ascending: false })
+          .range(ini, ini + tam - 1)
+        if (error) throw error
+        filas.push(...data)
+        if (data.length < tam) break
+      }
+      setPedidosTerminados(filas)
+    } catch (e) {
+      setErrorTerminados("No se pudieron cargar los pedidos terminados: " + e.message)
+    } finally {
+      setCargandoTerminados(false)
+    }
+  }
+
+  useEffect(() => {
+    if (vista === "registro") cargarPedidosTerminados()
+  }, [vista])
 
   const idsAgregados = items.map((it) => it.pedido_id).filter(Boolean)
   const pedidosElegibles = pedidosDisp.filter((p) => !idsAgregados.includes(p.id))
@@ -521,8 +562,13 @@ const Contabilidad = ({ usuario }) => {
         .from("pedidos")
         .update({ facturado: true, abono: it.precio_total })
         .eq("id", it.pedido_id)
-      if (errPed) window.alert("La venta se guardó, pero no se actualizó el pedido: " + errPed.message)
+      if (errPed) {
+        window.alert("La venta se guardó, pero no se actualizó el pedido: " + errPed.message)
+      } else {
+        setPedidosDisp((prev) => prev.filter((p) => p.id !== it.pedido_id))
+      }
     }
+    if (lineasPedido.length) await cargarPedidosDisp()
     setGuardando(false)
     resetForm()
     if (fechaVista === hoyISO()) await cargarRegistros()
@@ -690,6 +736,26 @@ const Contabilidad = ({ usuario }) => {
   // ─── RENDER ────────────────────────────────────────────────────────
   return (
     <div className="ct">
+      <nav className="ct-tabs" role="tablist" aria-label="Secciones de contabilidad">
+        {[
+          ["contabilidad", "Contabilidad"],
+          ["registro", "Registro"],
+        ].map(([seccion, etiqueta]) => (
+          <button
+            key={seccion}
+            type="button"
+            role="tab"
+            aria-selected={vista === seccion}
+            className={vista === seccion ? "on" : ""}
+            onClick={() => setVista(seccion)}
+          >
+            {etiqueta}
+          </button>
+        ))}
+      </nav>
+
+      {vista === "contabilidad" ? (
+        <>
       {/* ── BARRA SUPERIOR ── */}
       <header className="ct-top">
         <div className="ct-date">
@@ -959,6 +1025,7 @@ const Contabilidad = ({ usuario }) => {
                     </option>
                   ))}
                 </select>
+                {errorPedidosDisp && <p className="ct-error" role="alert">{errorPedidosDisp}</p>}
               </div>
               <div className="ct-field-row">
                 <input className="ct-input" placeholder="Cliente (vacío = consumidor final)" aria-label="Cliente"
@@ -1071,6 +1138,71 @@ const Contabilidad = ({ usuario }) => {
             </div>
           </div>
         </div>
+      )}
+        </>
+      ) : (
+        <section className="ct-panel ct-registro">
+          <div className="ct-panel-head">
+            <h2>
+              Pedidos terminados <span className="ct-count">{pedidosTerminados.length}</span>
+            </h2>
+            <button
+              type="button"
+              className="ct-ghost"
+              onClick={cargarPedidosTerminados}
+              disabled={cargandoTerminados}
+            >
+              {cargandoTerminados ? "Actualizando…" : "Actualizar"}
+            </button>
+          </div>
+
+          {errorTerminados ? (
+            <p className="ct-error" role="alert">{errorTerminados}</p>
+          ) : cargandoTerminados ? (
+            <p className="ct-empty">Cargando pedidos terminados…</p>
+          ) : pedidosTerminados.length === 0 ? (
+            <p className="ct-empty">No hay pedidos terminados.</p>
+          ) : (
+            <div className="ct-registro-table-wrap">
+              <table className="ct-table ct-registro-table">
+                <thead>
+                  <tr>
+                    <th>Cliente</th>
+                    <th>Contacto y dirección</th>
+                    <th>Pedido</th>
+                    <th>Total</th>
+                    <th>Abonado</th>
+                    <th>Pago</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pedidosTerminados.map((p) => {
+                    const total = Number(p.precio_total) || 0
+                    const abonado = Number(p.abono) || 0
+                    const pagado = Boolean(p.facturado) || (total > 0 && abonado >= total)
+                    return (
+                      <tr key={p.id}>
+                        <td>{p.cliente_nombre || "Sin nombre"}</td>
+                        <td>
+                          <span>{p.cliente_contacto || "—"}</span>
+                          {p.cliente_direccion && <small>{p.cliente_direccion}</small>}
+                        </td>
+                        <td>{p.especificaciones || "—"}</td>
+                        <td>{total > 0 ? fmt(total) : "—"}</td>
+                        <td>{fmt(abonado)}</td>
+                        <td>
+                          <span className={`ct-payment ${pagado ? "paid" : "pending"}`}>
+                            {pagado ? "Pagado" : "Pendiente"}
+                          </span>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
       )}
     </div>
   )
