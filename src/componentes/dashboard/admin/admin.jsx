@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react"
+import { useState, useEffect, useMemo, useCallback } from "react"
 import { useNavigate } from "react-router-dom"
 import { supabase } from "../../../supabase/supabaseClient"
 import "./admin.css"
@@ -113,6 +113,8 @@ const DashboardAdmin = () => {
   const [contabilidad, setContabilidad] = useState([])
   const [facturas, setFacturas] = useState([])
   const [historial, setHistorial] = useState([])
+  const [materialEditando, setMaterialEditando] = useState(null)
+  const [borradorMaterial, setBorradorMaterial] = useState(null)
 
   const [rangoGrafico, setRangoGrafico] = useState(7)
   const [periodo, setPeriodo] = useState("mes")
@@ -123,6 +125,19 @@ const DashboardAdmin = () => {
   const [modalUsuario, setModalUsuario] = useState(false)
 
   const hoy = fechaISO()
+
+  const cargarReportesMaterial = useCallback(async () => {
+    const { data, error } = await supabase
+      .from("reportes_material")
+      .select("*, materiales(nombre)")
+      .eq("resuelto", false)
+      .order("created_at", { ascending: false })
+    if (error) {
+      setErrores((actuales) => [...actuales, `reportes de materiales: ${error.message}`])
+      return
+    }
+    setReportesMaterial(data || [])
+  }, [])
 
   /* Carga */
   const cargarTodo = async () => {
@@ -163,6 +178,27 @@ const DashboardAdmin = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  useEffect(() => {
+    if (!autorizado) return undefined
+
+    const canal = supabase
+      .channel("admin-reportes-material")
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "reportes_material" },
+        cargarReportesMaterial,
+      )
+      .subscribe((estado) => {
+        if (estado === "CHANNEL_ERROR" || estado === "TIMED_OUT") {
+          setErrores((actuales) => [...actuales, "No se pudo activar la actualización en vivo de reportes de materiales."])
+        }
+      })
+
+    return () => {
+      supabase.removeChannel(canal)
+    }
+  }, [autorizado, cargarReportesMaterial])
+
   const cerrarSesion = async () => {
     await supabase.auth.signOut()
     navigate("/")
@@ -178,6 +214,60 @@ const DashboardAdmin = () => {
       setErrores((actuales) => [...actuales, `reportes de materiales: ${error.message}`])
       return
     }
+    await cargarTodo()
+  }
+
+  const abrirEdicionMaterial = (material) => {
+    setMaterialEditando(material)
+    setBorradorMaterial({
+      nombre: material.nombre || "",
+      stock: String(material.stock ?? 0),
+      estado: material.estado || "disponible",
+    })
+  }
+
+  const guardarMaterial = async () => {
+    const nombre = borradorMaterial?.nombre.trim()
+    const stock = Number(borradorMaterial?.stock)
+    if (!nombre || !borradorMaterial.stock.trim() || !Number.isFinite(stock) || stock < 0) {
+      setErrores((actuales) => [...actuales, "materiales: ingresa un nombre y un stock válido (0 o mayor)."])
+      return
+    }
+
+    setProcesando(true)
+    const areaPorUnidad = materialEditando.unidad === "metros"
+      ? Number(materialEditando.ancho || 0) * Number(materialEditando.largo || 0) * 100
+      : Number(materialEditando.ancho || 0) * Number(materialEditando.largo || 0)
+    const areaActual = Number(materialEditando.area_disponible_cm2)
+    const capacidadNueva = stock * areaPorUnidad
+    const areaDisponible = areaPorUnidad > 0
+      && Number.isFinite(areaPorUnidad)
+      && materialEditando.area_disponible_cm2 != null
+      && Number.isFinite(areaActual)
+      ? Math.max(0, Math.min(capacidadNueva, areaActual + (stock - Number(materialEditando.stock || 0)) * areaPorUnidad))
+      : materialEditando.area_disponible_cm2
+
+    const { data, error } = await supabase
+      .from("materiales")
+      .update({
+        nombre: nombre.toUpperCase(),
+        stock,
+        estado: borradorMaterial.estado,
+        ...(areaDisponible == null ? {} : { area_disponible_cm2: areaDisponible }),
+      })
+      .eq("id", materialEditando.id)
+      .select("id")
+      .single()
+
+    if (error || !data) {
+      setErrores((actuales) => [...actuales, `materiales: ${error?.message || "no se pudo confirmar la actualización."}`])
+      setProcesando(false)
+      return
+    }
+
+    setMaterialEditando(null)
+    setBorradorMaterial(null)
+    setProcesando(false)
     await cargarTodo()
   }
 
@@ -331,7 +421,7 @@ const DashboardAdmin = () => {
         <nav className="adm-nav">
           {SECCIONES.map(([id, nombre]) => (
             <button key={id} className={`adm-nav-item ${seccion === id ? "activo" : ""}`} onClick={() => setSeccion(id)}>
-              {nombre}
+              {nombre}{id === "materiales" && reportesMaterial.length > 0 ? ` (${reportesMaterial.length})` : ""}
             </button>
           ))}
         </nav>
@@ -524,7 +614,7 @@ const DashboardAdmin = () => {
             <>
               <div className="adm-card">
                 <Tabla
-                  columnas={["Material", "Tipo", "Subtipo", "Ancho", "Grosor", "Stock", "Restante", "Estado"]}
+                  columnas={["Material", "Tipo", "Subtipo", "Ancho", "Grosor", "Stock", "Restante", "Estado", ""]}
                   vacio="No hay materiales registrados."
                   filas={materiales.map((m) => ({
                     key: m.id,
@@ -537,12 +627,13 @@ const DashboardAdmin = () => {
                       `${m.stock} ${m.unidad === "metros" ? "rollos" : "uds."}`,
                       restanteMaterial(m),
                       <Insignia texto={m.estado} color={m.estado === "disponible" ? "#16a34a" : m.estado === "bajo_stock" ? "#f59e0b" : "#ef4444"} />,
+                      <button className="adm-btn-accion" disabled={procesando} onClick={() => abrirEdicionMaterial(m)}>Editar</button>,
                     ],
                   }))}
                 />
               </div>
               <div className="adm-card">
-                <h2>Reportes pendientes de materiales</h2>
+                <h2>Reportes pendientes de materiales ({reportesMaterial.length})</h2>
                 <Tabla
                   columnas={["Material", "Descripción", "Reportado por", "Fecha", ""]}
                   vacio="No hay reportes pendientes."
@@ -656,6 +747,57 @@ const DashboardAdmin = () => {
     onCerrar={() => setModalUsuario(false)}
     onCreado={cargarTodo}
   />
+)}
+{materialEditando && borradorMaterial && (
+  <div className="adm-modal-overlay" onClick={() => !procesando && setMaterialEditando(null)}>
+    <form
+      className="adm-modal"
+      onSubmit={(e) => { e.preventDefault(); guardarMaterial() }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <h2>Editar material</h2>
+      <label>
+        Nombre
+        <input
+          autoFocus
+          value={borradorMaterial.nombre}
+          onChange={(e) => setBorradorMaterial((actual) => ({ ...actual, nombre: e.target.value }))}
+          required
+        />
+      </label>
+      <label>
+        Stock ({materialEditando.unidad === "metros" ? "rollos" : "unidades"})
+        <input
+          type="number"
+          min="0"
+          step="any"
+          value={borradorMaterial.stock}
+          onChange={(e) => setBorradorMaterial((actual) => ({ ...actual, stock: e.target.value }))}
+          required
+        />
+      </label>
+      <label>
+        Estado
+        <select
+          value={borradorMaterial.estado}
+          onChange={(e) => setBorradorMaterial((actual) => ({ ...actual, estado: e.target.value }))}
+        >
+          <option value="disponible">Disponible</option>
+          <option value="bajo_stock">Bajo stock</option>
+          <option value="agotado">Agotado</option>
+        </select>
+      </label>
+      <p>Al ajustar el stock, se actualizará también el material disponible.</p>
+      <div className="adm-modal-acciones">
+        <button type="submit" className="adm-btn-accion" disabled={procesando}>
+          {procesando ? "Guardando…" : "Guardar"}
+        </button>
+        <button type="button" className="adm-btn-lateral" disabled={procesando} onClick={() => setMaterialEditando(null)}>
+          Cancelar
+        </button>
+      </div>
+    </form>
+  </div>
 )}
     </div>
   )
