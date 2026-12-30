@@ -28,19 +28,16 @@ const DashboardEmpleado = () => {
   const [pedidos, setPedidos] = useState([]);
   const [cargando, setCargando] = useState(true);
   const [mostrarModal, setMostrarModal] = useState(false);
-  const [modalEditar, setModalEditar] = useState(false);
-  const [pedidoEditar, setPedidoEditar] = useState(null);
   const navigate = useNavigate();
   const [materiales, setMateriales] = useState([]);
   const [mostrarModalMaterial, setMostrarModalMaterial] = useState(false);
-  const [modalEditarMaterial, setModalEditarMaterial] = useState(false);
-  const [materialEditar, setMaterialEditar] = useState(null);
+  const [materialReportar, setMaterialReportar] = useState(null);
+  const [descripcionReporte, setDescripcionReporte] = useState("");
   const [stockDisponible, setStockDisponible] = useState(null);
   const [usuario, setUsuario] = useState(null);
   const [modalVerPedido, setModalVerPedido] = useState(false);
   const [pedidoVer, setPedidoVer] = useState(null);
   const [procesando, setProcesando] = useState(false);
-  const [esLetreroEditar, setEsLetreroEditar] = useState(false);
   const [mostrarPerfil, setMostrarPerfil] = useState(false);
   const [perfil, setPerfil] = useState(null);
   const [sidebarColapsado, setSidebarColapsado] = useState(false);
@@ -137,7 +134,7 @@ const DashboardEmpleado = () => {
     const { data, error } = await supabase
       .from("pedidos")
       .select("*, disenos(*), pedido_materiales(material_id, cantidad)")
-      .in("estado", ["en_impresion"])
+      .neq("estado", "terminado")
       .order("created_at", { ascending: false });
     if (!error) setPedidos(data);
     setCargando(false);
@@ -439,183 +436,68 @@ const DashboardEmpleado = () => {
     });
   };
 
-  const abrirEditar = (pedido) => {
-    setPedidoEditar({ ...pedido });
-    setEsLetreroEditar(!!pedido.letrero_tipo);
-    setModalEditar(true);
-  };
+const finalizarPedido = async (pedido) => {
+  if (!pedido.validado) {
+    alert("Este pedido no puede finalizarse: aún no ha sido validado.");
+    return;
+  }
+  const confirmar = window.confirm(
+    `¿Finalizar el pedido de "${pedido.cliente_nombre}"?\n\nEsto eliminará el archivo de diseño del storage y ocultará el pedido de esta vista.`,
+  );
+  if (!confirmar) return;
 
-  const handleChangeEditar = (e) => {
-    const { name, value } = e.target;
-    setPedidoEditar({ ...pedidoEditar, [name]: value });
-  };
+  setProcesando(true);
+  try {
+    // 1. Primero finalizar. Si falla, no se borra nada.
+    const { error: errPedido } = await supabase.rpc("finalizar_pedido", {
+      p_pedido_id: pedido.id,
+    });
+    if (errPedido) throw errPedido;
 
-  const guardarEdicion = async () => {
-    if (!validarTelefono(pedidoEditar.cliente_contacto)) {
-      alert(
-        "El número de teléfono del cliente es obligatorio y debe ser válido (10 dígitos).",
-      );
-      return;
-    }
+    // 2. Después limpiar los archivos
+    const rutas = (pedido.disenos || [])
+      .map((d) => d.hash_archivo)
+      .filter(Boolean);
 
-    const tieneMateriales = (pedidoEditar.pedido_materiales || []).length > 0;
-    const editaDims =
-      tieneMateriales && !esLetreroEditar && !pedidoEditar.material_descontado;
+    if (rutas.length > 0) {
+      const { error: errStorage } = await supabase.storage
+        .from("disenos")
+        .remove(rutas);
 
-    if (
-      editaDims &&
-      pedidoEditar.estado === "en_impresion" &&
-      (!parseFloat(pedidoEditar.ancho) || !parseFloat(pedidoEditar.largo))
-    ) {
-      alert("Para pasar a impresión ingresa el ancho y largo del pedido.");
-      return;
-    }
-
-    const { error } = await supabase
-      .from("pedidos")
-      .update({
-        estado: pedidoEditar.estado,
-        prioridad: pedidoEditar.prioridad,
-        fecha_entrega: pedidoEditar.fecha_entrega,
-        especificaciones: pedidoEditar.especificaciones,
-        perfil_impresion: pedidoEditar.perfil_impresion,
-        configuracion: pedidoEditar.configuracion,
-        cliente_contacto: pedidoEditar.cliente_contacto,
-        cantidad: parseInt(pedidoEditar.cantidad),
-        descuento: parseInt(pedidoEditar.cantidad) > 10,
-        letrero_tipo: esLetreroEditar
-          ? pedidoEditar.letrero_tipo || null
-          : null,
-        letrero_alto: esLetreroEditar
-          ? parseFloat(pedidoEditar.letrero_alto) || null
-          : null,
-        letrero_largo: esLetreroEditar
-          ? parseFloat(pedidoEditar.letrero_largo) || null
-          : null,
-        precio_total: pedidoEditar.precio_total
-          ? parseFloat(pedidoEditar.precio_total)
-          : null,
-        abono: pedidoEditar.abono ? parseFloat(pedidoEditar.abono) : 0,
-        ...(editaDims
-          ? {
-              ancho: parseFloat(pedidoEditar.ancho) || null,
-              largo: parseFloat(pedidoEditar.largo) || null,
-            }
-          : {}),
-      })
-      .eq("id", pedidoEditar.id);
-
-    if (!error) {
-      setModalEditar(false);
-      setPedidoEditar(null);
-      setEsLetreroEditar(false);
-      cargarMateriales();
-      cargarPedidos();
-      toast.success("Guardado exitosamente", {
-        position: "bottom-right",
-        autoClose: 5000,
-        hideProgressBar: false,
-        closeOnClick: false,
-        pauseOnHover: true,
-        draggable: true,
-        theme: "dark",
-        transition: Zoom,
-      });
-    } else {
-      console.error(error.message);
-    }
-  };
-
-  const eliminarPedido = async (pedido) => {
-    const confirmar = window.confirm(
-      "¿Estás seguro de que quieres eliminar este pedido?",
-    );
-    if (!confirmar) return;
-
-    setProcesando(true);
-    try {
-      const disenos = pedido.disenos || [];
-      for (const diseno of disenos) {
-        if (diseno.hash_archivo) {
-          await supabase.storage.from("disenos").remove([diseno.hash_archivo]);
-        }
-      }
-      if (disenos.length > 0) {
-        await supabase.from("disenos").delete().eq("pedido_id", pedido.id);
-      }
-      const { error } = await supabase
-        .from("pedidos")
-        .delete()
-        .eq("id", pedido.id);
-      if (error) throw error;
-      cargarPedidos();
-    } catch (e) {
-      console.error("Error al eliminar pedido:", e.message);
-      alert("Ocurrió un error al eliminar el pedido.");
-    } finally {
-      setProcesando(false);
-    }
-  };
-
-  const finalizarPedido = async (pedido) => {
-    if (!pedido.validado) {
-      alert("Este pedido no puede finalizarse: aún no ha sido validado.");
-      return;
-    }
-    const confirmar = window.confirm(
-      `¿Finalizar el pedido de "${pedido.cliente_nombre}"?\n\nEsto eliminará el archivo de diseño del storage y ocultará el pedido de esta vista.`,
-    );
-    if (!confirmar) return;
-
-    setProcesando(true);
-    try {
-      const disenos = pedido.disenos || [];
-      for (const diseno of disenos) {
-        if (diseno.hash_archivo) {
-          const { error: errStorage } = await supabase.storage
-            .from("disenos")
-            .remove([diseno.hash_archivo]);
-          if (errStorage)
-            console.warn(
-              "No se pudo eliminar archivo del bucket:",
-              errStorage.message,
-            );
-        }
-      }
-      if (disenos.length > 0) {
+      if (errStorage) {
+        console.warn("No se pudo eliminar del bucket:", errStorage.message);
+      } else {
         const { error: errDiseno } = await supabase
           .from("disenos")
           .update({ archivo_url: null })
           .eq("pedido_id", pedido.id);
-        if (errDiseno) throw errDiseno;
+        if (errDiseno) console.warn("disenos:", errDiseno.message);
       }
-      const { error: errPedido } = await supabase
-        .from("pedidos")
-        .update({ estado: "terminado" })
-        .eq("id", pedido.id);
-      if (errPedido) throw errPedido;
-
-      // 4. Registrar en historial
-      const { error: errHistorial } = await supabase.from("historial").insert({
-        entidad: "pedido",
-        entidad_id: pedido.id,
-        accion: "terminado",
-        usuario_id: usuario?.id,
-        datos: JSON.stringify({
-          cliente_nombre: pedido.cliente_nombre,
-          nota: "Pedido terminado por empleado. Archivos de diseño eliminados del bucket.",
-        }),
-      });
-      if (errHistorial)
-        console.error("Error guardando historial:", errHistorial.message);
-      cargarPedidos();
-    } catch (e) {
-      console.error("Error al finalizar pedido:", e.message);
-      alert("Ocurrió un error al finalizar el pedido.");
-    } finally {
-      setProcesando(false);
     }
-  };
+
+    // 3. Historial
+    const { error: errHistorial } = await supabase.from("historial").insert({
+      entidad: "pedido",
+      entidad_id: pedido.id,
+      accion: "terminado",
+      usuario_id: usuario?.id,
+      datos: JSON.stringify({
+        cliente_nombre: pedido.cliente_nombre,
+        nota: "Pedido terminado por empleado.",
+      }),
+    });
+    if (errHistorial) console.error("Historial:", errHistorial.message);
+
+    toast.success("Pedido finalizado", { position: "bottom-right", theme: "dark" });
+    cargarPedidos();
+    cargarNotificaciones();
+  } catch (e) {
+    console.error("Error al finalizar pedido:", e);
+    alert("No se pudo finalizar: " + e.message);
+  } finally {
+    setProcesando(false);
+  }
+};
 
   const verificarStock = async (materialId) => {
     if (!materialId) {
@@ -718,107 +600,42 @@ const DashboardEmpleado = () => {
     }
   };
 
-  const abrirEditarMaterial = (material) => {
-    setMaterialEditar({ ...material });
-    setModalEditarMaterial(true);
-  };
-
-  const handleChangeEditarMaterial = (e) => {
-    const { name, value } = e.target;
-    setMaterialEditar({ ...materialEditar, [name]: value });
-  };
-
-  const guardarEdicionMaterial = async () => {
-    const { error } = await supabase
-      .from("materiales")
-      .update({
-        nombre: materialEditar.nombre.toUpperCase(),
-        tipo_material: materialEditar.tipo_material.toUpperCase(),
-        subtipo: materialEditar.subtipo
-          ? materialEditar.subtipo.toUpperCase()
-          : null,
-        ancho: materialEditar.ancho ? parseFloat(materialEditar.ancho) : null,
-        largo: materialEditar.largo ? parseFloat(materialEditar.largo) : null,
-        grosor: materialEditar.grosor
-          ? parseFloat(materialEditar.grosor)
-          : null,
-        stock: parseFloat(materialEditar.stock),
-        unidad: materialEditar.unidad,
-        estado: materialEditar.estado,
-      })
-      .eq("id", materialEditar.id);
-
-    if (!error) {
-      setModalEditarMaterial(false);
-      setMaterialEditar(null);
-      toast.success("Guardado exitosamente", {
-        position: "bottom-right",
-        autoClose: 5000,
-        hideProgressBar: false,
-        closeOnClick: false,
-        pauseOnHover: true,
-        draggable: true,
-        theme: "dark",
-        transition: Zoom,
-      });
-      cargarMateriales();
-    } else {
-      console.error(error.message);
+  const guardarReporteMaterial = async () => {
+    const descripcion = descripcionReporte.trim();
+    if (!descripcion) {
+      alert("Describe el error del material.");
+      return;
     }
-  };
-
-  const eliminarMaterial = async (id) => {
-    const confirmar = window.confirm(
-      "¿Estás seguro de que quieres eliminar este material?",
-    );
-    if (!confirmar) return;
-
-    // Verificar si tiene pedidos asociados
-    const { data: pedidosAsociados } = await supabase
-      .from("pedido_materiales")
-      .select("id")
-      .eq("material_id", id)
-      .limit(1);
-
-    if (pedidosAsociados && pedidosAsociados.length > 0) {
-      // Tiene pedidos vinculados — marcar como agotado en vez de eliminar
-      const { error: errUpdate } = await supabase
-        .from("materiales")
-        .update({ estado: "agotado" })
-        .eq("id", id);
-
-      if (!errUpdate) {
-        cargarMateriales();
-      } else {
-        console.error("Error al marcar agotado:", errUpdate.message);
-        alert("No se pudo actualizar el material.");
-      }
+    if (!usuario?.id) {
+      alert("No se pudo identificar al usuario. Vuelve a iniciar sesión.");
       return;
     }
 
-    // Sin pedidos asociados — eliminar normalmente
-    const { error: errDelete } = await supabase
-      .from("materiales")
-      .delete()
-      .eq("id", id);
-
-    if (!errDelete) {
-      cargarMateriales();
-    } else {
-      console.error("Error al eliminar:", errDelete.message);
-      alert("No se pudo eliminar el material.");
+    const { error } = await supabase.from("reportes_material").insert({
+      material_id: materialReportar.id,
+      usuario_id: usuario.id,
+      descripcion,
+    });
+    if (error) {
+      console.error("Error al reportar material:", error.message);
+      alert("No se pudo guardar el reporte: " + error.message);
+      return;
     }
+
+    setMaterialReportar(null);
+    setDescripcionReporte("");
+    toast.success("Reporte enviado.", { position: "bottom-right", theme: "dark" });
   };
+
   const validarPedido = async (pedido) => {
-    const { data: userData } = await supabase.auth.getUser();
-    await supabase
-      .from("pedidos")
-      .update({
-        validado: true,
-        validado_por: userData.user.id,
-        validado_at: new Date().toISOString(),
-      })
-      .eq("id", pedido.id);
+    const { error } = await supabase.rpc("validar_pedido", {
+      p_pedido_id: pedido.id,
+    });
+    if (error) {
+      console.error("Error al validar pedido:", error.message);
+      alert("No se pudo validar el pedido: " + error.message);
+      return;
+    }
     cargarPedidos();
   };
   const diasRestantes = (fecha) => {
@@ -1073,7 +890,7 @@ const DashboardEmpleado = () => {
               {cargando ? (
                 <p className="texto-secondary">Cargando pedidos...</p>
               ) : pedidos.length === 0 ? (
-                <p className="texto-secondary">No hay pedidos en producción.</p>
+                <p className="texto-secondary">No hay pedidos activos.</p>
               ) : pedidosVista.length === 0 ? (
                 <p className="texto-secondary">
                   No se encontraron pedidos con “{filtro.q}”.
@@ -1213,7 +1030,7 @@ const DashboardEmpleado = () => {
                         <th>Disponible</th>
                         <th>Subtipo</th>
                         <th>Estado</th>
-                        <th>Opciones</th>
+                        <th>Acciones</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1248,15 +1065,12 @@ const DashboardEmpleado = () => {
                             <div style={{ display: "flex", gap: "8px" }}>
                               <button
                                 className="btn-accion"
-                                onClick={() => abrirEditarMaterial(mat)}
+                                onClick={() => {
+                                  setMaterialReportar(mat);
+                                  setDescripcionReporte("");
+                                }}
                               >
-                                Editar
-                              </button>
-                              <button
-                                className="btn-eliminar"
-                                onClick={() => eliminarMaterial(mat.id)}
-                              >
-                                Eliminar
+                                Reportar error
                               </button>
                             </div>
                           </td>
@@ -1488,285 +1302,6 @@ const DashboardEmpleado = () => {
         />
       )}
 
-      {/* ── MODAL EDITAR PEDIDO ──────────────────────────────────────── */}
-      {modalEditar && pedidoEditar && (
-        <div className="modal-overlay">
-          <div className="modal">
-            <h3>Editar Pedido — {pedidoEditar.cliente_nombre}</h3>
-            <div className="modal-grid">
-              <div className="modal-field">
-                <label>Estado</label>
-                <select
-                  name="estado"
-                  value={pedidoEditar.estado}
-                  onChange={handleChangeEditar}
-                >
-                  <option value="pendiente">Pendiente</option>
-                  <option value="en_diseño">En diseño</option>
-                  <option value="en_impresion">En impresión</option>
-                  <option value="sin_material">Sin material</option>
-                  <option value="terminado">Terminado</option>
-                </select>
-              </div>
-
-              <div className="modal-field">
-                <label>Prioridad</label>
-                <select
-                  name="prioridad"
-                  value={pedidoEditar.prioridad}
-                  onChange={handleChangeEditar}
-                >
-                  <option value="baja">Baja</option>
-                  <option value="media">Media</option>
-                  <option value="alta">Alta</option>
-                </select>
-              </div>
-
-              <div className="modal-field">
-                <label>Contacto cliente</label>
-                <input
-                  type="text"
-                  name="cliente_contacto"
-                  value={pedidoEditar.cliente_contacto || ""}
-                  onChange={handleChangeEditar}
-                />
-              </div>
-
-              <div className="modal-field">
-                <label>Cantidad</label>
-                <input
-                  type="number"
-                  name="cantidad"
-                  min="1"
-                  value={pedidoEditar.cantidad || 1}
-                  onChange={handleChangeEditar}
-                />
-                {parseInt(pedidoEditar.cantidad) > 10 && (
-                  <span className="descuento-aviso">
-                    ✅ Aplica descuento por volumen
-                  </span>
-                )}
-              </div>
-
-              <div className="modal-field">
-                <label>Precio del pedido ($)</label>
-                <input
-                  type="number"
-                  name="precio_total"
-                  min="0"
-                  step="0.01"
-                  value={pedidoEditar.precio_total || ""}
-                  onChange={handleChangeEditar}
-                />
-              </div>
-
-              <div className="modal-field">
-                <label>Abono del cliente ($)</label>
-                <input
-                  type="number"
-                  name="abono"
-                  min="0"
-                  step="0.01"
-                  value={pedidoEditar.abono || ""}
-                  onChange={handleChangeEditar}
-                />
-                {pedidoEditar.precio_total && (
-                  <span
-                    style={{
-                      fontSize: "12px",
-                      color: "#f59e0b",
-                      marginTop: "4px",
-                      display: "block",
-                    }}
-                  >
-                    Saldo pendiente: $
-                    {(
-                      parseFloat(pedidoEditar.precio_total || 0) -
-                      parseFloat(pedidoEditar.abono || 0)
-                    ).toFixed(2)}
-                  </span>
-                )}
-              </div>
-
-              <div className="modal-field">
-                <label>Perfil de impresión</label>
-                <input
-                  type="text"
-                  name="perfil_impresion"
-                  value={pedidoEditar.perfil_impresion || ""}
-                  onChange={handleChangeEditar}
-                />
-              </div>
-
-              <div className="modal-field">
-                <label>Configuración</label>
-                <select
-                  name="configuracion"
-                  value={pedidoEditar.configuracion || ""}
-                  onChange={handleChangeEditar}
-                >
-                  <option value="">Seleccionar...</option>
-                  <option value="BIDI">BIDI</option>
-                  <option value="ONE WAY">ONE WAY</option>
-                  <option value="otra">Otra</option>
-                </select>
-              </div>
-
-              <div className="modal-field">
-                <label>Fecha de entrega</label>
-                <input
-                  type="date"
-                  name="fecha_entrega"
-                  value={pedidoEditar.fecha_entrega || ""}
-                  onChange={handleChangeEditar}
-                />
-              </div>
-
-              <div className="modal-field modal-field-full">
-                <label>Especificaciones</label>
-                <textarea
-                  name="especificaciones"
-                  value={pedidoEditar.especificaciones || ""}
-                  onChange={handleChangeEditar}
-                  rows={3}
-                />
-              </div>
-
-              <div className="modal-field modal-field-full">
-                <label
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "8px",
-                    cursor: "pointer",
-                  }}
-                >
-                  {(pedidoEditar.pedido_materiales || []).length > 0 && (
-                    <div className="modal-field modal-field-full">
-                      <label>Materiales del pedido</label>
-                      <p>
-                        {pedidoEditar.pedido_materiales
-                          .map(
-                            (pm) =>
-                              materiales.find((m) => m.id === pm.material_id)
-                                ?.nombre || "—",
-                          )
-                          .join(" + ")}
-                      </p>
-                    </div>
-                  )}
-                  {!esLetreroEditar &&
-                    (pedidoEditar.pedido_materiales || []).length > 0 &&
-                    !pedidoEditar.material_descontado && (
-                      <>
-                        <div className="modal-field">
-                          <label>Ancho (cm)</label>
-                          <input
-                            type="number"
-                            name="ancho"
-                            min="1"
-                            value={pedidoEditar.ancho || ""}
-                            onChange={handleChangeEditar}
-                          />
-                        </div>
-                        <div className="modal-field">
-                          <label>Largo (cm)</label>
-                          <input
-                            type="number"
-                            name="largo"
-                            min="1"
-                            value={pedidoEditar.largo || ""}
-                            onChange={handleChangeEditar}
-                          />
-                        </div>
-                      </>
-                    )}
-                  {pedidoEditar.material_descontado && (
-                    <p
-                      className="descuento-aviso"
-                      style={{ gridColumn: "1 / -1" }}
-                    >
-                      ✅ Material ya descontado del inventario (
-                      {pedidoEditar.ancho} × {pedidoEditar.largo} cm)
-                    </p>
-                  )}
-                  <input
-                    type="checkbox"
-                    checked={esLetreroEditar}
-                    onChange={(e) => {
-                      setEsLetreroEditar(e.target.checked);
-                      if (!e.target.checked)
-                        setPedidoEditar({
-                          ...pedidoEditar,
-                          letrero_tipo: "",
-                          letrero_alto: "",
-                          letrero_largo: "",
-                        });
-                    }}
-                  />
-                  ¿Es letrero?
-                </label>
-              </div>
-
-              {esLetreroEditar && (
-                <>
-                  <div className="modal-field">
-                    <label>Tipo de letrero</label>
-                    <select
-                      name="letrero_tipo"
-                      value={pedidoEditar.letrero_tipo || ""}
-                      onChange={handleChangeEditar}
-                    >
-                      <option value="">Seleccionar...</option>
-                      <option value="luminoso">Luminoso</option>
-                      <option value="no_luminoso">No luminoso</option>
-                      <option value="Madera">Madera</option>
-                      <option value="Metal">Metal</option>
-                      <option value="otro">Otro</option>
-                    </select>
-                  </div>
-                  <div className="modal-field">
-                    <label>Alto (cm)</label>
-                    <input
-                      type="number"
-                      name="letrero_alto"
-                      min="0"
-                      value={pedidoEditar.letrero_alto || ""}
-                      onChange={handleChangeEditar}
-                    />
-                  </div>
-                  <div className="modal-field">
-                    <label>Largo (cm)</label>
-                    <input
-                      type="number"
-                      name="letrero_largo"
-                      min="0"
-                      value={pedidoEditar.letrero_largo || ""}
-                      onChange={handleChangeEditar}
-                    />
-                  </div>
-                </>
-              )}
-            </div>
-            <div className="modal-buttons">
-              <button onClick={guardarEdicion} className="btn-guardar">
-                Guardar cambios
-              </button>
-              <button
-                onClick={() => {
-                  setModalEditar(false);
-                  setPedidoEditar(null);
-                  setEsLetreroEditar(false);
-                }}
-                className="btn-cancelar"
-              >
-                Cancelar
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* ── MODAL NUEVO MATERIAL ─────────────────────────────────────── */}
       {mostrarModalMaterial && (
         <div className="modal-overlay">
@@ -1930,117 +1465,30 @@ const DashboardEmpleado = () => {
         </div>
       )}
 
-      {/* ── MODAL EDITAR MATERIAL ────────────────────────────────────── */}
-      {modalEditarMaterial && materialEditar && (
-        <div className="modal-overlay">
-          <div className="modal">
-            <h3>Editar Material — {materialEditar.nombre}</h3>
-            <div className="modal-grid">
-              <div className="modal-field">
-                <label>Nombre</label>
-                <input
-                  type="text"
-                  name="nombre"
-                  value={materialEditar.nombre}
-                  onChange={handleChangeEditarMaterial}
-                />
-              </div>
-
-              <div className="modal-field">
-                <label>Tipo de material</label>
-                <select
-                  name="tipo_material"
-                  value={materialEditar.tipo_material}
-                  onChange={handleChangeEditarMaterial}
-                >
-                  <option value="lona">Lona</option>
-                  <option value="lona_translucida">Lona Translúcida</option>
-                  <option value="vinil">Vinil</option>
-                  <option value="pvc">PVC</option>
-                  <option value="acrilico">Acrílico</option>
-                  <option value="laminacion">Laminación</option>
-                </select>
-              </div>
-
-              <div className="modal-field">
-                <label>Ancho (cm)</label>
-                <input
-                  type="number"
-                  name="ancho"
-                  value={materialEditar.ancho || ""}
-                  onChange={handleChangeEditarMaterial}
-                />
-              </div>
-
-              <div className="modal-field">
-                <label>Largo</label>
-                <input
-                  type="number"
-                  name="largo"
-                  value={materialEditar.largo || ""}
-                  onChange={handleChangeEditarMaterial}
-                />
-              </div>
-
-              <div className="modal-field">
-                <label>Grosor (mm)</label>
-                <input
-                  type="number"
-                  name="grosor"
-                  value={materialEditar.grosor || ""}
-                  onChange={handleChangeEditarMaterial}
-                />
-              </div>
-
-              <div className="modal-field">
-                <label>Stock</label>
-                <input
-                  type="number"
-                  name="stock"
-                  min="0"
-                  value={materialEditar.stock}
-                  onChange={handleChangeEditarMaterial}
-                />
-              </div>
-
-              <div className="modal-field">
-                <label>Estado</label>
-                <select
-                  name="estado"
-                  value={materialEditar.estado}
-                  onChange={handleChangeEditarMaterial}
-                >
-                  <option value="disponible">Disponible</option>
-                  <option value="bajo_stock">Bajo stock</option>
-                  <option value="agotado">Agotado</option>
-                </select>
-              </div>
-
-              {(materialEditar.tipo_material === "vinil" ||
-                materialEditar.tipo_material === "laminacion") && (
-                <div className="modal-field">
-                  <label>Subtipo</label>
-                  <select
-                    name="subtipo"
-                    value={materialEditar.subtipo || ""}
-                    onChange={handleChangeEditarMaterial}
-                  >
-                    <option value="">Seleccionar...</option>
-                    <option value="brillo">Brillo</option>
-                    <option value="mate">Mate</option>
-                  </select>
-                </div>
-              )}
+      {materialReportar && (
+        <div
+          className="modal-overlay"
+          onClick={() => setMaterialReportar(null)}
+        >
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>Reportar error — {materialReportar.nombre}</h3>
+            <div className="modal-field">
+              <label htmlFor="descripcion-reporte">Descripción</label>
+              <textarea
+                id="descripcion-reporte"
+                value={descripcionReporte}
+                onChange={(e) => setDescripcionReporte(e.target.value)}
+                rows={4}
+                maxLength={2000}
+                required
+              />
             </div>
             <div className="modal-buttons">
-              <button onClick={guardarEdicionMaterial} className="btn-guardar">
-                Guardar cambios
+              <button onClick={guardarReporteMaterial} className="btn-guardar">
+                Enviar reporte
               </button>
               <button
-                onClick={() => {
-                  setModalEditarMaterial(false);
-                  setMaterialEditar(null);
-                }}
+                onClick={() => setMaterialReportar(null)}
                 className="btn-cancelar"
               >
                 Cancelar
@@ -2049,6 +1497,7 @@ const DashboardEmpleado = () => {
           </div>
         </div>
       )}
+
       <ToastContainer
         position="bottom-right"
         autoClose={5000}

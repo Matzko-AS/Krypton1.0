@@ -109,6 +109,7 @@ const DashboardAdmin = () => {
   const [usuarios, setUsuarios] = useState([])
   const [pedidos, setPedidos] = useState([])
   const [materiales, setMateriales] = useState([])
+  const [reportesMaterial, setReportesMaterial] = useState([])
   const [contabilidad, setContabilidad] = useState([])
   const [facturas, setFacturas] = useState([])
   const [historial, setHistorial] = useState([])
@@ -126,21 +127,23 @@ const DashboardAdmin = () => {
   /* Carga */
   const cargarTodo = async () => {
     setCargando(true)
-    const [u, p, m, c, f, h] = await Promise.all([
+    const [u, p, m, c, f, h, r] = await Promise.all([
       supabase.from("usuarios").select("*"),
       supabase.from("pedidos").select("*").order("created_at", { ascending: false }),
       supabase.from("materiales").select("*").order("nombre"),
       supabase.from("contabilidad").select("*").order("created_at", { ascending: false }),
       supabase.from("facturas").select("*").order("created_at", { ascending: false }),
       supabase.from("historial").select("*").order("created_at", { ascending: false }).limit(200),
+      supabase.from("reportes_material").select("*, materiales(nombre)").eq("resuelto", false).order("created_at", { ascending: false }),
     ])
-    const errs = [["usuarios", u], ["pedidos", p], ["materiales", m], ["contabilidad", c], ["facturas", f], ["historial", h]]
+    const errs = [["usuarios", u], ["pedidos", p], ["materiales", m], ["contabilidad", c], ["facturas", f], ["historial", h], ["reportes de materiales", r]]
       .filter(([, r]) => r.error)
       .map(([n, r]) => `${n}: ${r.error.message}`)
     setErrores(errs)
     setUsuarios(u.data || [])
     setPedidos(p.data || [])
     setMateriales(m.data || [])
+    setReportesMaterial(r.data || [])
     setContabilidad(c.data || [])
     setFacturas(f.data || [])
     setHistorial(h.data || [])
@@ -163,6 +166,19 @@ const DashboardAdmin = () => {
   const cerrarSesion = async () => {
     await supabase.auth.signOut()
     navigate("/")
+  }
+
+  const marcarReporteResuelto = async (reporteId) => {
+    const { error } = await supabase
+      .from("reportes_material")
+      .update({ resuelto: true })
+      .eq("id", reporteId)
+      .eq("resuelto", false)
+    if (error) {
+      setErrores((actuales) => [...actuales, `reportes de materiales: ${error.message}`])
+      return
+    }
+    await cargarTodo()
   }
 
   /* Mapas */
@@ -505,25 +521,55 @@ const DashboardAdmin = () => {
 
           {/* MATERIALES */}
           {seccion === "materiales" && (
-            <div className="adm-card">
-              <Tabla
-                columnas={["Material", "Tipo", "Subtipo", "Ancho", "Grosor", "Stock", "Restante", "Estado"]}
-                vacio="No hay materiales registrados."
-                filas={materiales.map((m) => ({
-                  key: m.id,
-                  celdas: [
-                    m.nombre,
-                    m.tipo_material || "—",
-                    m.subtipo || "—",
-                    m.ancho ? `${m.ancho} cm` : "—",
-                    m.grosor ? `${m.grosor} mm` : "—",
-                    `${m.stock} ${m.unidad === "metros" ? "rollos" : "uds."}`,
-                    restanteMaterial(m),
-                    <Insignia texto={m.estado} color={m.estado === "disponible" ? "#16a34a" : m.estado === "bajo_stock" ? "#f59e0b" : "#ef4444"} />,
-                  ],
-                }))}
-              />
-            </div>
+            <>
+              <div className="adm-card">
+                <Tabla
+                  columnas={["Material", "Tipo", "Subtipo", "Ancho", "Grosor", "Stock", "Restante", "Estado"]}
+                  vacio="No hay materiales registrados."
+                  filas={materiales.map((m) => ({
+                    key: m.id,
+                    celdas: [
+                      m.nombre,
+                      m.tipo_material || "—",
+                      m.subtipo || "—",
+                      m.ancho ? `${m.ancho} cm` : "—",
+                      m.grosor ? `${m.grosor} mm` : "—",
+                      `${m.stock} ${m.unidad === "metros" ? "rollos" : "uds."}`,
+                      restanteMaterial(m),
+                      <Insignia texto={m.estado} color={m.estado === "disponible" ? "#16a34a" : m.estado === "bajo_stock" ? "#f59e0b" : "#ef4444"} />,
+                    ],
+                  }))}
+                />
+              </div>
+              <div className="adm-card">
+                <h2>Reportes pendientes de materiales</h2>
+                <Tabla
+                  columnas={["Material", "Descripción", "Reportado por", "Fecha", ""]}
+                  vacio="No hay reportes pendientes."
+                  filas={reportesMaterial.map((reporte) => ({
+                    key: reporte.id,
+                    celdas: [
+                      reporte.materiales?.nombre || "Material no disponible",
+                      <span
+                        className="adm-detalle"
+                        style={{ maxWidth: "none", overflow: "visible", whiteSpace: "pre-wrap" }}
+                      >
+                        {reporte.descripcion}
+                      </span>,
+                      nombreUsuario[reporte.usuario_id] || "—",
+                      new Date(reporte.created_at).toLocaleString("es-EC", { timeZone: TZ }),
+                      <button
+                        className="adm-btn-lateral"
+                        disabled={procesando}
+                        onClick={() => marcarReporteResuelto(reporte.id)}
+                      >
+                        Marcar resuelto
+                      </button>,
+                    ],
+                  }))}
+                />
+              </div>
+            </>
           )}
 
           {/* FACTURAS */}
